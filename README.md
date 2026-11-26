@@ -49,8 +49,10 @@ npm ci && npm run build
 MCPBB_PUBLIC_URL=http://localhost:3000 npm start
 ```
 
-Open http://localhost:3000/register. **The first account you register becomes
-the administrator.** Then create a category and a forum in *Admin → Forums*.
+On first start the console prints a one-time setup link
+(`/register?setup=…`). Open it to create the administrator, or run
+`mcpbb create-admin <name> <email> <password>`. Then create a category and a
+forum in *Admin → Forums*.
 
 With Docker:
 
@@ -108,7 +110,7 @@ registration and moderation are edited in the admin panel.
 | `MCPBB_PUBLIC_URL` | `http://localhost:<port>` | The public address, used in emails, OAuth and feeds. |
 | `MCPBB_HOST` / `MCPBB_PORT` | `127.0.0.1` / `3000` | Where to listen. |
 | `MCPBB_DATA_DIR` | `./data` | Holds the database `forum.db`, `uploads/` and `secret.key`. |
-| `MCPBB_TRUST_PROXY` | off | Take the client IP from `X-Forwarded-For` (behind nginx or Cloudflare). |
+| `MCPBB_TRUST_PROXY` | `0` | Number of reverse proxies in front of mcpBB that append to `X-Forwarded-For` (usually `1` behind nginx). The client IP is taken from that end of the header, never from the client-supplied part. |
 | `MCPBB_THEME_DIR` | – | Your look: `theme.css`, `header.html`, `footer.html`, `head.html`, plus assets served at `/theme/…`. |
 | `MCPBB_NOINDEX` | off | Ask search engines not to index (staging). |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE` | – | Outgoing mail. |
