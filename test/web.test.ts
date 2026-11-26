@@ -146,3 +146,52 @@ describe("web", () => {
     expect(r.headers.get("www-authenticate")).toContain("resource_metadata");
   });
 });
+
+describe("attachments", () => {
+  it("uploads an image with a post, serves it, and refuses HTML disguised as an image", async () => {
+    const { ctx, app, forumId } = setup();
+    const b = new Browser(app);
+    await login(b, "Alice", "alicepass1");
+    const page = await b.get(`/forum/${forumId}/new`);
+    const csrf = page.text.match(/name="_csrf" value="([^"]+)"/)![1];
+    const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+    const send = async (file: Blob, name: string) => {
+      const fd = new FormData();
+      fd.set("_csrf", csrf);
+      fd.set("subject", "With picture");
+      fd.set("body", "See the attachment");
+      fd.append("files", file, name);
+      const req = new Request(`http://forum.test/forum/${forumId}/new`, { method: "POST", body: fd });
+      const body = await req.arrayBuffer();
+      return app.request(req.url, {
+        method: "POST",
+        body,
+        headers: {
+          host: "forum.test",
+          "content-type": req.headers.get("content-type")!,
+          "content-length": String(body.byteLength),
+          cookie: [...b.cookies].map(([k, v]) => `${k}=${v}`).join("; "),
+        },
+      });
+    };
+    const ok = await send(new Blob([png], { type: "image/png" }), "shot.png");
+    expect(ok.status).toBe(302);
+    const att = ctx.db.get<{ id: number; mime: string; post_id: number }>("SELECT id, mime, post_id FROM attachments")!;
+    expect(att.mime).toBe("image/png");
+    expect(att.post_id).toBeTruthy();
+    const anon = new Browser(app);
+    const file = await anon.get(`/attachments/${att.id}/shot.png`);
+    expect(file.status).toBe(200);
+    expect(file.headers.get("content-type")).toBe("image/png");
+    expect(file.headers.get("content-security-policy")).toContain("sandbox");
+
+    // an HTML file named .png is sniffed as text/plain and must never be served as HTML
+    ctx.db.run("UPDATE users SET last_post_at = NULL");
+    const html = await send(new Blob(["<script>alert(1)</script>"], { type: "image/png" }), "evil.png");
+    expect(html.status).toBe(302);
+    const evil = ctx.db.get<{ id: number; mime: string; filename: string }>("SELECT id, mime, filename FROM attachments ORDER BY id DESC LIMIT 1")!;
+    expect(evil.mime).toBe("text/plain");
+    const served = await anon.get(`/attachments/${evil.id}/x`);
+    expect(served.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+  });
+});
