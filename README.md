@@ -1,0 +1,180 @@
+# mcpBB
+
+A small, modern discussion forum with a built-in **MCP server**, made as a
+drop-in replacement for **PunBB** and **FluxBB**. One command imports an old
+board (users keep their passwords, old links keep working), and AI assistants
+such as Claude can read and moderate the forum over MCP with OAuth.
+
+- **One process, one file.** Node.js 22.13+ with the built-in SQLite
+  (`node:sqlite`). There are no native modules to compile and no database
+  server to run. A backup is a copy of one file.
+- **Import from PunBB 1.2–1.4 and FluxBB 1.4–1.5.** It reads a `mysqldump` file
+  or a live MySQL database. Forums, topics, posts, users, subscriptions, bans
+  and reports are carried over with their original IDs. Old passwords keep
+  working, and BBCode is converted to Markdown.
+- **Old URLs redirect.** `viewtopic.php?id=…`, `?pid=…`, `viewforum.php`,
+  `profile.php`, `extern.php` feeds and PunBB's SEF URLs all send a 301 to the
+  new pages.
+- **Spam cleanup built in.** After an import, the spam audit scores every user
+  and post with explainable reasons. A moderator reviews the candidates and
+  nothing is deleted without confirmation. New spam is kept out by:
+  - pre-moderating each new member's first post,
+  - a honeypot and a server-side timing check on forms,
+  - rate limits,
+  - `rel="nofollow ugc"` on links,
+  - no signatures or profile links, which are the usual spam targets.
+- **MCP server with full OAuth 2.1.** Connect Claude (or any MCP client) to
+  `https://your-forum/mcp`. Per-user rights decide what a client may do:
+  `forum.read`, `forum.write` and `forum.moderate`. Every action is written to
+  an audit log.
+- **Everything you expect from a forum:**
+  - categories, forums, topics and replies, with quotes;
+  - Markdown with a live preview;
+  - attachments (images, PDF, ZIP, 7z, text);
+  - "mark as solution", pinned and closed topics, a staff badge;
+  - email subscriptions to topics and forums with one-click unsubscribe;
+  - full-text search;
+  - Atom feeds and a sitemap;
+  - "sign in with Google / Microsoft" (OpenID Connect), password reset, email
+    verification;
+  - an English and Czech UI;
+  - moderation queue, reports, an admin panel and a dark mode;
+  - it works without JavaScript.
+
+## Quick start
+
+```bash
+git clone https://github.com/pbranis/mcpbb && cd mcpbb
+npm ci && npm run build
+MCPBB_PUBLIC_URL=http://localhost:3000 npm start
+```
+
+Open http://localhost:3000/register. **The first account you register becomes
+the administrator.** Then create a category and a forum in *Admin → Forums*.
+
+With Docker:
+
+```bash
+docker build -t mcpbb .
+docker run -p 3000:3000 -v mcpbb-data:/data -e MCPBB_PUBLIC_URL=http://localhost:3000 mcpbb
+```
+
+For development, `npm run dev` runs from the TypeScript sources and reloads on
+change. `npm test` runs the test suite.
+
+## Moving from PunBB or FluxBB
+
+1. Dump the old database, or let mcpBB read it directly:
+
+   ```bash
+   mysqldump --default-character-set=utf8mb4 --single-transaction olddb | gzip > old.sql.gz
+   ```
+
+2. Import into an empty mcpBB data directory. The table prefix is detected
+   automatically.
+
+   ```bash
+   mcpbb import old.sql.gz --skip-inactive-days 365
+   # or: mcpbb import mysql://user:password@localhost/olddb
+   ```
+
+   `--skip-inactive-days N` leaves out accounts that never posted, have no
+   subscriptions and registered more than N days ago. Old boards are full of
+   them.
+
+3. Review the spam candidates at `/admin/spam`, mark them, then press *Delete
+   everything marked as spam*.
+
+   To rehearse the move and import fresh data on the day of the switch, save
+   your decisions with `mcpbb spam-export decisions.json`. Then run
+   `mcpbb import … --replace --exclude decisions.json`.
+
+4. Point the old domain at mcpBB. Links like `viewtopic.php?id=12` redirect to
+   the new pages, and members log in with their old username and password.
+   Each password is re-hashed with scrypt on its first use.
+
+Admins and moderators keep their roles. The import also reports whatever it
+left out: shadow topics of moved threads, private forums, reports whose text
+is itself an advert, and similar.
+
+## Configuration
+
+Settings come from environment variables, or from a `.env` file in the working
+directory or in the data directory. Board settings such as title, announcement,
+registration and moderation are edited in the admin panel.
+
+| Variable | Default | |
+|---|---|---|
+| `MCPBB_PUBLIC_URL` | `http://localhost:<port>` | The public address, used in emails, OAuth and feeds. |
+| `MCPBB_HOST` / `MCPBB_PORT` | `127.0.0.1` / `3000` | Where to listen. |
+| `MCPBB_DATA_DIR` | `./data` | Holds the database `forum.db`, `uploads/` and `secret.key`. |
+| `MCPBB_TRUST_PROXY` | off | Take the client IP from `X-Forwarded-For` (behind nginx or Cloudflare). |
+| `MCPBB_THEME_DIR` | – | Your look: `theme.css`, `header.html`, `footer.html`, `head.html`, plus assets served at `/theme/…`. |
+| `MCPBB_NOINDEX` | off | Ask search engines not to index (staging). |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE` | – | Outgoing mail. |
+| `MCPBB_MAIL_FROM` | `SMTP_USER` | Sender address. |
+| `MCPBB_MAIL_MODE` | `send` with SMTP, else `log` | `log` only prints. `redirect:you@example.com` delivers everything to one address (for staging). |
+| `MCPBB_MAX_UPLOAD_MB` | `20` | Per-file limit. |
+| `MCPBB_UPLOAD_TYPES` | images, pdf, zip, 7z, text | MIME types allowed. The type is detected from file content. |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | – | Enables "Continue with Google". Redirect URI: `<public url>/auth/google/callback`. |
+| `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` / `MICROSOFT_TENANT` / `MICROSOFT_LABEL` | – / – / `common` / `Microsoft` | Enables "Continue with Microsoft". A tenant ID limits sign-in to one organisation. Redirect URI: `<public url>/auth/microsoft/callback`. |
+| `MCPBB_MCP_ALLOWED_ORIGINS` | – | Extra browser origins allowed to call `/mcp`. |
+| `MCPBB_CSP` | a strict default | Content-Security-Policy for HTML pages. |
+
+Accounts from Google, or from a single-tenant Microsoft organisation, are
+linked to existing members by verified email. Other accounts get a new member
+account.
+
+## MCP
+
+The MCP endpoint is `<public url>/mcp`, using Streamable HTTP and JSON-RPC.
+OAuth 2.1 discovery works out of the box:
+
+- RFC 8414 / RFC 9728 metadata;
+- dynamic client registration and Client ID Metadata Documents;
+- PKCE;
+- refresh-token rotation with reuse detection.
+
+In Claude, add a custom connector with that URL and approve it on the consent
+page.
+
+An administrator grants MCP rights per member (*Admin → Users*). A client can
+never do more than the member it acts for, and taking rights away applies
+immediately. For scripts and bots, members can create personal API tokens in
+*Settings*. These are sent as `Authorization: Bearer mcpbb_pat_…`.
+
+| Right | Tools |
+|---|---|
+| `forum.read` | `whoami`, `forum_overview`, `whats_new`, `list_topics`, `get_topic`, `get_post`, `search`, `get_user` |
+| `forum.write` | `create_topic`, `reply`, `edit_post`, `mark_solved` |
+| `forum.moderate` | `moderation_queue`, `list_reports`, `approve_post`, `reject_post`, `delete_post`, `restore_post`, `update_topic`, `ban_user`, `resolve_report` |
+
+`whats_new` returns a cursor, so an agent can poll for new questions and pick
+up exactly where it stopped. Replies posted through MCP are labelled "via MCP"
+on the page.
+
+## Command line
+
+```
+mcpbb serve
+mcpbb import <dump.sql[.gz] | mysql://…> [--prefix punbb_] [--skip-inactive-days N] [--exclude decisions.json] [--replace]
+mcpbb spam-audit | spam-export <file> | spam-apply
+mcpbb create-admin <name> <email> <password>
+mcpbb user <name> [--role admin|moderator|member] [--staff on|off] [--mcp "forum.read forum.write"] [--password …]
+mcpbb set <setting> <value>          e.g. mcpbb set registration.open 0
+mcpbb reindex
+mcpbb backup <file.db>               consistent copy while the forum is running
+mcpbb mail-test <address>
+```
+
+## Running in production
+
+Run `node --disable-warning=ExperimentalWarning bin/mcpbb.js serve` behind a
+reverse proxy that terminates TLS, and set `MCPBB_TRUST_PROXY=1`.
+
+Back up with `mcpbb backup` and keep `data/uploads` and `data/secret.key`.
+Without the secret, existing sessions and unsubscribe links stop working.
+
+## License
+
+MIT

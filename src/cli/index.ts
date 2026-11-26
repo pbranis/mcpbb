@@ -12,6 +12,7 @@
  *   mcpbb create-admin <name> <email> <password>
  *   mcpbb set <setting.key> <value>     e.g. mcpbb set board.title "My forum"
  *   mcpbb reindex                       rebuild counters and the search index
+ *   mcpbb backup <file.db>              consistent copy of the database (VACUUM INTO), safe while serving
  *   mcpbb mail-test <address>
  */
 import { readFileSync, writeFileSync } from "node:fs";
@@ -149,6 +150,15 @@ async function main() {
         for (const r of ctx.db.all<{ id: number }>("SELECT id FROM posts WHERE status = 'visible'")) indexPost(ctx, r.id);
       });
       console.log("counters and search index rebuilt");
+      return;
+    }
+
+    case "backup": {
+      if (!pos[0]) throw new Error("usage: mcpbb backup <file.db>");
+      const ctx = createContext();
+      const target = pos[0].replace(/'/g, "''");
+      ctx.db.exec(`VACUUM INTO '${target}'`);
+      console.log(`database copied to ${pos[0]}`);
       return;
     }
 
