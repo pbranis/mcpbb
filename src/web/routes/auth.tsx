@@ -1,0 +1,302 @@
+import { Hono } from "hono";
+import { getCookie, setCookie, deleteCookie } from "hono/cookie";
+import { raw } from "hono/html";
+import { now } from "../../db/index.js";
+import { authenticate, createUser, getUser, getUserByEmail, setPassword, validateEmail, validatePassword, validateUsername } from "../../forum/users.js";
+import { ForumError, type Ctx, type User } from "../../forum/types.js";
+import { t as tr } from "../../lib/i18n.js";
+import { beginLogin, finishLogin, providers, seal, unseal, type ProviderId } from "../../lib/oidc.js";
+import { limiter } from "../../lib/ratelimit.js";
+import { escapeHtml } from "../../lib/text.js";
+import { safeNext } from "../../lib/util.js";
+import type { AppEnv, C } from "../env.js";
+import { BotFields } from "../components.js";
+import { ErrorBox, Hidden } from "../layout.js";
+import { checkFormStamp, consumeToken, createSession, destroySession, issueToken, peekToken } from "../security.js";
+
+const OIDC_COOKIE = "mcpbb_oidc";
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+
+export function sendVerification(ctx: Ctx, user: User): void {
+  if (!user.email) return;
+  const token = issueToken(ctx, "verify", user.id, 3 * 86400);
+  const loc = user.locale || ctx.settings.get("board.locale");
+  const board = ctx.settings.get("board.title");
+  ctx.mail.enqueue({
+    to: user.email,
+    subject: tr(loc, "mail.verify_subject", { board }),
+    text: tr(loc, "mail.verify_body", { name: user.username, url: `${ctx.config.publicUrl}/verify?token=${token}` }),
+  });
+}
+
+export function authRoutes(ctx: Ctx) {
+  const app = new Hono<AppEnv>();
+  const secure = ctx.config.publicUrl.startsWith("https://");
+
+  function ProviderButtons({ c, next }: { c: C; next: string }) {
+    const list = providers(ctx.config);
+    if (!list.length) return null;
+    return (
+      <div class="providers">
+        {list.map((p) => (
+          <a class="button ghost provider" href={`/auth/${p.id}?next=${encodeURIComponent(next)}`}>{c.var.t("auth.continue_with", { provider: p.label })}</a>
+        ))}
+        <p class="or"><span>{c.var.t("auth.or")}</span></p>
+      </div>
+    );
+  }
+
+  // ------------------------------------------------------------------ login
+  const loginPage = (c: C, v: { login?: string; error?: string | null; next?: string } = {}, status = 200) => {
+    const t = c.var.t;
+    const next = safeNext(v.next ?? c.req.query("next"));
+    return c.var.render(t("auth.login_title"), (
+      <div class="narrow">
+        <h1>{t("auth.login_title")}</h1>
+        <ProviderButtons c={c} next={next} />
+        <form method="post" action="/login" class="card">
+          <Hidden c={c} />
+          <input type="hidden" name="next" value={next} />
+          <ErrorBox message={v.error} />
+          <label class="field"><span>{t("auth.login_name")}</span><input name="login" required autocomplete="username" value={v.login ?? ""} autofocus /></label>
+          <label class="field"><span>{t("auth.password")}</span><input name="password" type="password" required autocomplete="current-password" /></label>
+          <div class="actions"><button class="button">{t("auth.login")}</button> <a href="/reset">{t("auth.forgot")}</a></div>
+          <p class="help">{t("auth.legacy_note")}</p>
+        </form>
+        {ctx.settings.bool("registration.open") && (
+          <p>{raw(t("auth.no_account", { link: `<a href="/register">${escapeHtml(t("nav.register"))}</a>` }))}</p>
+        )}
+      </div>
+    ), { status, noindex: true });
+  };
+
+  app.get("/login", (c) => (c.var.user ? c.redirect(safeNext(c.req.query("next"))) : loginPage(c)));
+
+  app.post("/login", async (c) => {
+    const body = await c.req.parseBody();
+    const login = str(body.login).trim();
+    const next = safeNext(str(body.next));
+    if (!limiter.hit(`login:${c.var.ip}`, 10, 900) || !limiter.hit(`login-user:${login.toLowerCase()}`, 10, 900)) {
+      return loginPage(c, { login, next, error: c.var.t("err.rate_limited") }, 429);
+    }
+    try {
+      const user = authenticate(ctx, login, str(body.password));
+      if (user.status === "pending") return loginPage(c, { login, next, error: c.var.t("auth.pending") }, 403);
+      createSession(ctx, c, user);
+      return c.redirect(next);
+    } catch (e) {
+      if (e instanceof ForumError) return loginPage(c, { login, next, error: c.var.t(`err.${e.message}`) }, e.status);
+      throw e;
+    }
+  });
+
+  app.post("/logout", (c) => {
+    destroySession(ctx, c);
+    return c.redirect("/");
+  });
+
+  // ------------------------------------------------------------------ register
+  const registerPage = (c: C, v: { username?: string; email?: string; error?: string | null } = {}, status = 200) => {
+    const t = c.var.t;
+    if (!ctx.settings.bool("registration.open")) {
+      return c.var.render(t("auth.register_title"), <div class="narrow"><h1>{t("auth.register_title")}</h1><p class="notice">{t("auth.registration_closed")}</p></div>, { status: 403, noindex: true });
+    }
+    return c.var.render(t("auth.register_title"), (
+      <div class="narrow">
+        <h1>{t("auth.register_title")}</h1>
+        <ProviderButtons c={c} next="/" />
+        <form method="post" action="/register" class="card">
+          <Hidden c={c} />
+          <BotFields ctx={ctx} />
+          <ErrorBox message={v.error} />
+          <label class="field"><span>{t("auth.username")}</span><input name="username" required minlength={3} maxlength={25} autocomplete="username" value={v.username ?? ""} /><span class="help">{t("auth.username_help")}</span></label>
+          <label class="field"><span>{t("auth.email")}</span><input name="email" type="email" required autocomplete="email" value={v.email ?? ""} /><span class="help">{t("auth.email_help")}</span></label>
+          <label class="field"><span>{t("auth.password")}</span><input name="password" type="password" required minlength={8} autocomplete="new-password" /><span class="help">{t("auth.password_help")}</span></label>
+          <label class="field"><span>{t("auth.password_confirm")}</span><input name="password2" type="password" required minlength={8} autocomplete="new-password" /></label>
+          <div class="actions"><button class="button">{t("auth.register")}</button></div>
+        </form>
+        <p>{raw(t("auth.have_account", { link: `<a href="/login">${escapeHtml(t("nav.login"))}</a>` }))}</p>
+      </div>
+    ), { status, noindex: true });
+  };
+
+  app.get("/register", (c) => (c.var.user ? c.redirect("/") : registerPage(c)));
+
+  app.post("/register", async (c) => {
+    if (!ctx.settings.bool("registration.open")) return registerPage(c);
+    const body = await c.req.parseBody();
+    const username = str(body.username).trim(), email = str(body.email).trim(), password = str(body.password);
+    const fail = (key: string, status = 400) => registerPage(c, { username, email, error: c.var.t(`err.${key}`) }, status);
+    const stamp = checkFormStamp(ctx, body as Record<string, unknown>, 4);
+    if (stamp === "bot") return fail("spam_check");
+    if (stamp === "fast") return fail("too_fast");
+    if (!limiter.hit(`register:${c.var.ip}`, 5, 3600)) return fail("rate_limited", 429);
+    if (password !== str(body.password2)) return fail("password_mismatch");
+    try {
+      validateUsername(ctx, username);
+      validateEmail(ctx, email);
+      validatePassword(password);
+      if (ctx.db.get("SELECT 1 FROM bans WHERE kind = 'ip' AND value = ?", c.var.ip)) throw new ForumError("forbidden", "email_banned");
+      const user = createUser(ctx, { username, email, password, status: "pending", locale: c.var.locale });
+      // the very first account (the installer) is activated immediately
+      if (user.role === "admin") {
+        ctx.db.run("UPDATE users SET status = 'active', email_verified = 1 WHERE id = ?", user.id);
+        createSession(ctx, c, getUser(ctx, user.id)!);
+        return c.redirect("/admin");
+      }
+      sendVerification(ctx, user);
+      return c.var.render(c.var.t("auth.register_title"), (
+        <div class="narrow"><h1>{c.var.t("auth.register_title")}</h1><p class="notice ok">{c.var.t("auth.verify_sent", { email })}</p></div>
+      ), { noindex: true });
+    } catch (e) {
+      if (e instanceof ForumError) return fail(e.message, e.status);
+      throw e;
+    }
+  });
+
+  app.get("/verify", (c) => {
+    const row = consumeToken(ctx, "verify", c.req.query("token") ?? "");
+    if (!row) return c.redirect("/login?error=token_invalid");
+    const user = getUser(ctx, row.user_id);
+    if (!user || user.status === "banned" || user.status === "deleted") return c.redirect("/login?error=token_invalid");
+    ctx.db.run("UPDATE users SET email_verified = 1, status = 'active' WHERE id = ?", user.id);
+    createSession(ctx, c, getUser(ctx, user.id)!);
+    return c.redirect("/?notice=auth.verified");
+  });
+
+  app.get("/verify-email", (c) => {
+    const row = consumeToken(ctx, "email_change", c.req.query("token") ?? "");
+    if (!row?.data) return c.redirect("/settings?error=token_invalid");
+    try {
+      validateEmail(ctx, row.data, row.user_id);
+    } catch {
+      return c.redirect("/settings?error=email_taken");
+    }
+    ctx.db.run("UPDATE users SET email = ?, email_verified = 1 WHERE id = ?", row.data, row.user_id);
+    return c.redirect("/settings?notice=profile.saved");
+  });
+
+  // ------------------------------------------------------------------ password reset
+  app.get("/reset", (c) => {
+    const t = c.var.t;
+    const token = c.req.query("token");
+    if (token) {
+      if (!peekToken(ctx, "reset", token)) return c.redirect("/reset?error=token_invalid");
+      return c.var.render(t("auth.reset_title"), (
+        <div class="narrow">
+          <h1>{t("auth.reset_title")}</h1>
+          <form method="post" action="/reset/set" class="card">
+            <Hidden c={c} />
+            <input type="hidden" name="token" value={token} />
+            <label class="field"><span>{t("auth.new_password")}</span><input name="password" type="password" required minlength={8} autocomplete="new-password" /></label>
+            <label class="field"><span>{t("auth.password_confirm")}</span><input name="password2" type="password" required minlength={8} autocomplete="new-password" /></label>
+            <div class="actions"><button class="button">{t("auth.set_password")}</button></div>
+          </form>
+        </div>
+      ), { noindex: true });
+    }
+    return c.var.render(t("auth.reset_title"), (
+      <div class="narrow">
+        <h1>{t("auth.reset_title")}</h1>
+        <form method="post" action="/reset" class="card">
+          <Hidden c={c} />
+          <p>{t("auth.reset_intro")}</p>
+          <label class="field"><span>{t("auth.email")}</span><input name="email" type="email" required autocomplete="email" /></label>
+          <div class="actions"><button class="button">{t("auth.reset_send")}</button></div>
+        </form>
+      </div>
+    ), { noindex: true });
+  });
+
+  app.post("/reset", async (c) => {
+    const body = await c.req.parseBody();
+    const email = str(body.email).trim();
+    if (limiter.hit(`reset:${c.var.ip}`, 5, 3600) && limiter.hit(`reset-mail:${email.toLowerCase()}`, 3, 3600)) {
+      const user = getUserByEmail(ctx, email);
+      if (user && (user.status === "active" || user.status === "pending")) {
+        const token = issueToken(ctx, "reset", user.id, 2 * 3600);
+        const loc = user.locale || c.var.locale;
+        ctx.mail.enqueue({
+          to: user.email!,
+          subject: tr(loc, "mail.reset_subject", { board: ctx.settings.get("board.title") }),
+          text: tr(loc, "mail.reset_body", { name: user.username, url: `${ctx.config.publicUrl}/reset?token=${token}` }),
+        });
+      }
+    }
+    // same answer whether or not the address exists
+    return c.redirect("/login?notice=auth.reset_sent");
+  });
+
+  app.post("/reset/set", async (c) => {
+    const body = await c.req.parseBody();
+    const token = str(body.token);
+    const pw = str(body.password);
+    if (pw !== str(body.password2)) return c.redirect(`/reset?token=${encodeURIComponent(token)}&error=password_mismatch`);
+    try {
+      validatePassword(pw);
+    } catch (e) {
+      return c.redirect(`/reset?token=${encodeURIComponent(token)}&error=${(e as ForumError).message}`);
+    }
+    const row = consumeToken(ctx, "reset", token);
+    if (!row) return c.redirect("/reset?error=token_invalid");
+    setPassword(ctx, row.user_id, pw);
+    // the link proves control of the mailbox, so it also activates a pending account
+    ctx.db.run("UPDATE users SET email_verified = 1, status = CASE WHEN status = 'pending' THEN 'active' ELSE status END WHERE id = ?", row.user_id);
+    return c.redirect("/login?notice=auth.reset_done");
+  });
+
+  // ------------------------------------------------------------------ OpenID Connect (Google, Microsoft)
+  const redirectUri = (id: ProviderId) => `${ctx.config.publicUrl}/auth/${id}/callback`;
+  const provider = (id: string) => providers(ctx.config).find((p) => p.id === id);
+
+  app.get("/auth/:provider", async (c) => {
+    const p = provider(c.req.param("provider"));
+    if (!p) throw new ForumError("not_found", "not_found");
+    const { url, pending } = await beginLogin(p, redirectUri(p.id), safeNext(c.req.query("next")));
+    setCookie(c, OIDC_COOKIE, seal(ctx.config.secret, pending), { path: "/auth", httpOnly: true, sameSite: "Lax", secure, maxAge: 600 });
+    return c.redirect(url);
+  });
+
+  app.get("/auth/:provider/callback", async (c) => {
+    const t = c.var.t;
+    const p = provider(c.req.param("provider"));
+    if (!p) throw new ForumError("not_found", "not_found");
+    const pending = unseal(ctx.config.secret, getCookie(c, OIDC_COOKIE) ?? "");
+    deleteCookie(c, OIDC_COOKIE, { path: "/auth" });
+    const fail = (detail: string) =>
+      c.var.render(t("auth.login_title"), <div class="narrow"><p class="notice bad">{t("err.provider", { provider: p.label, detail })}</p><p><a href="/login">{t("nav.login")}</a></p></div>, { status: 400, noindex: true });
+    if (!pending || pending.p !== p.id) return fail("state");
+    let id;
+    try {
+      id = await finishLogin(p, redirectUri(p.id), pending, new URL(c.req.url).searchParams);
+    } catch (e: any) {
+      return fail(String(e?.message ?? e));
+    }
+    let user: User | undefined;
+    const link = ctx.db.get<{ user_id: number }>("SELECT user_id FROM user_identities WHERE provider = ? AND subject = ?", p.id, id.subject);
+    if (link) user = getUser(ctx, link.user_id);
+    if (!user && id.email && id.emailTrusted) {
+      user = getUserByEmail(ctx, id.email);
+      if (user) ctx.db.run("INSERT OR IGNORE INTO user_identities (provider, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)", p.id, id.subject, user.id, id.email, now());
+    }
+    if (!user) {
+      if (!ctx.settings.bool("registration.open")) return fail(t("auth.registration_closed"));
+      const base = (id.name || id.email?.split("@")[0] || "user").replace(/[^\p{L}\p{N} ._-]+/gu, "").trim().slice(0, 20) || "user";
+      let username = base.length >= 3 ? base : `${base}user`;
+      for (let i = 2; ctx.db.get("SELECT 1 FROM users WHERE username = ?", username); i++) username = `${base.slice(0, 20)} ${i}`;
+      const email = id.email && !getUserByEmail(ctx, id.email) ? id.email : null;
+      user = createUser(ctx, { username, email, emailVerified: !!email && id.emailTrusted, locale: c.var.locale });
+      ctx.db.run("INSERT INTO user_identities (provider, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)", p.id, id.subject, user.id, id.email, now());
+    }
+    if (user.status === "banned" || user.status === "deleted") return fail(t("err.account_banned"));
+    if (user.status === "pending") {
+      // the provider vouched for the address
+      ctx.db.run("UPDATE users SET status = 'active', email_verified = CASE WHEN ? THEN 1 ELSE email_verified END WHERE id = ?", id.emailTrusted ? 1 : 0, user.id);
+      user = getUser(ctx, user.id)!;
+    }
+    createSession(ctx, c, user);
+    return c.redirect(pending.next || "/");
+  });
+
+  return app;
+}

@@ -1,0 +1,175 @@
+/**
+ * mcpbb command line.
+ *
+ *   mcpbb serve
+ *   mcpbb import <dump.sql[.gz] | mysql://user:pass@host/db> [--prefix punbb_] [--skip-inactive-days 365]
+ *                [--exclude decisions.json] [--replace] [--no-audit] [--allow-domains a.com,b.org]
+ *   mcpbb spam-audit                    score users and posts, fill the review list (/admin/spam)
+ *   mcpbb spam-export <file.json>       save the spam decisions (to re-apply on a fresh import)
+ *   mcpbb spam-apply                    delete everything marked as spam
+ *   mcpbb user <name> [--role admin|moderator|member] [--staff on|off] [--mcp "forum.read forum.write"]
+ *                     [--password <pw>] [--title <text>] [--trusted on|off]
+ *   mcpbb create-admin <name> <email> <password>
+ *   mcpbb set <setting.key> <value>     e.g. mcpbb set board.title "My forum"
+ *   mcpbb reindex                       rebuild counters and the search index
+ *   mcpbb mail-test <address>
+ */
+import { readFileSync, writeFileSync } from "node:fs";
+import { loadConfig } from "../config.js";
+import { createContext, startServer } from "../main.js";
+import { refreshForum, refreshTopic, refreshUser, indexPost } from "../forum/content.js";
+import { createUser, getUserByName, MCP_SCOPES, setPassword } from "../forum/users.js";
+import { SETTING_DEFAULTS, type SettingKey } from "../lib/settings.js";
+import { applySpamDecisions, exportDecisions, spamAudit } from "../lib/spam.js";
+import { importForum } from "./import/punbb.js";
+
+function parseArgs(argv: string[]) {
+  const pos: string[] = [];
+  const opts: Record<string, string> = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith("--")) {
+      const k = a.slice(2);
+      const v = argv[i + 1] && !argv[i + 1].startsWith("--") ? argv[++i] : "1";
+      opts[k] = v;
+    } else pos.push(a);
+  }
+  return { pos, opts };
+}
+
+const onOff = (v: string | undefined) => (v === undefined ? undefined : /^(1|on|yes|true)$/i.test(v));
+
+async function main() {
+  const [cmd, ...rest] = process.argv.slice(2);
+  const { pos, opts } = parseArgs(rest);
+  switch (cmd) {
+    case undefined:
+    case "serve":
+      startServer(loadConfig());
+      return;
+
+    case "import": {
+      if (!pos[0]) throw new Error("usage: mcpbb import <dump.sql[.gz] | mysql://…>");
+      const ctx = createContext();
+      const exclude = opts.exclude ? JSON.parse(readFileSync(opts.exclude, "utf8")) : undefined;
+      const report = await importForum(ctx.db, {
+        source: pos[0],
+        prefix: opts.prefix,
+        skipInactiveDays: opts["skip-inactive-days"] ? Number(opts["skip-inactive-days"]) : undefined,
+        exclude,
+        replace: opts.replace === "1",
+        audit: opts["no-audit"] !== "1",
+        allowDomains: [new URL(ctx.config.publicUrl).hostname, ...(opts["allow-domains"] ?? "").split(",").filter(Boolean)],
+        log: (m: string) => console.log(m),
+      });
+      ctx.settings.invalidate();
+      const { userSignals, ...summary } = report as any;
+      console.log(JSON.stringify(summary, null, 2));
+      const open = ctx.db.get<{ u: number; p: number }>("SELECT SUM(kind = 'user') AS u, SUM(kind = 'post') AS p FROM spam_candidates WHERE decision IS NULL");
+      console.log(`spam audit: ${open?.u ?? 0} users and ${open?.p ?? 0} posts to review at ${ctx.config.publicUrl}/admin/spam`);
+      ctx.db.close();
+      return;
+    }
+
+    case "spam-audit": {
+      const ctx = createContext();
+      const r = spamAudit(ctx.db);
+      console.log(`spam audit: ${r.users} users and ${r.posts} posts to review at ${ctx.config.publicUrl}/admin/spam`);
+      return;
+    }
+
+    case "spam-export": {
+      if (!pos[0]) throw new Error("usage: mcpbb spam-export <file.json>");
+      const ctx = createContext();
+      const d = exportDecisions(ctx.db);
+      writeFileSync(pos[0], JSON.stringify(d, null, 2));
+      console.log(`saved ${d.users.length} users and ${d.posts.length} posts marked as spam to ${pos[0]}`);
+      return;
+    }
+
+    case "spam-apply": {
+      const ctx = createContext();
+      const r = applySpamDecisions(ctx.db, "cli");
+      console.log(`removed ${r.users} users and ${r.posts} posts`);
+      return;
+    }
+
+    case "create-admin": {
+      const [name, email, password] = pos;
+      if (!name || !email || !password) throw new Error("usage: mcpbb create-admin <name> <email> <password>");
+      const ctx = createContext();
+      const u = createUser(ctx, { username: name, email, password, emailVerified: true, role: "admin" });
+      ctx.db.run("UPDATE users SET role = 'admin', trusted = 1, status = 'active' WHERE id = ?", u.id);
+      console.log(`admin ${u.username} (#${u.id}) created`);
+      return;
+    }
+
+    case "user": {
+      const ctx = createContext();
+      const u = pos[0] ? getUserByName(ctx, pos[0]) : undefined;
+      if (!u) throw new Error(`user not found: ${pos[0] ?? ""}`);
+      if (opts.role) {
+        if (!["admin", "moderator", "member"].includes(opts.role)) throw new Error("role must be admin, moderator or member");
+        ctx.db.run("UPDATE users SET role = ? WHERE id = ?", opts.role, u.id);
+      }
+      if (onOff(opts.staff) !== undefined) ctx.db.run("UPDATE users SET is_staff = ? WHERE id = ?", onOff(opts.staff) ? 1 : 0, u.id);
+      if (onOff(opts.trusted) !== undefined) ctx.db.run("UPDATE users SET trusted = ? WHERE id = ?", onOff(opts.trusted) ? 1 : 0, u.id);
+      if (opts.title !== undefined) ctx.db.run("UPDATE users SET title = ? WHERE id = ?", opts.title === "1" ? null : opts.title, u.id);
+      if (opts.mcp !== undefined) {
+        const scopes = opts.mcp === "1" ? [] : opts.mcp.split(/[\s,]+/).filter((s) => (MCP_SCOPES as readonly string[]).includes(s));
+        ctx.db.run("UPDATE users SET mcp_scopes = ? WHERE id = ?", scopes.join(" "), u.id);
+      }
+      if (opts.status) ctx.db.run("UPDATE users SET status = ? WHERE id = ?", opts.status, u.id);
+      if (opts.password) setPassword(ctx, u.id, opts.password);
+      ctx.db.run(
+        "INSERT INTO audit_log (at, user_id, actor, via, action, target, detail) VALUES (?, NULL, 'cli', 'cli', 'user.update', ?, ?)",
+        Math.floor(Date.now() / 1000), `user:${u.id}`, JSON.stringify({ ...opts, password: opts.password ? "***" : undefined }),
+      );
+      const after = getUserByName(ctx, u.username)!;
+      console.log(`${after.username} (#${after.id}): role=${after.role} status=${after.status} staff=${after.is_staff} trusted=${after.trusted} mcp="${after.mcp_scopes}"`);
+      return;
+    }
+
+    case "set": {
+      const [key, ...value] = pos;
+      if (!key || !(key in SETTING_DEFAULTS)) throw new Error(`unknown setting; one of: ${Object.keys(SETTING_DEFAULTS).join(", ")}`);
+      const ctx = createContext();
+      ctx.settings.set(key as SettingKey, value.join(" "));
+      console.log(`${key} = ${ctx.settings.get(key as SettingKey)}`);
+      return;
+    }
+
+    case "reindex": {
+      const ctx = createContext();
+      ctx.db.tx(() => {
+        ctx.db.exec("DELETE FROM posts_fts");
+        for (const r of ctx.db.all<{ id: number }>("SELECT id FROM topics")) refreshTopic(ctx, r.id);
+        for (const r of ctx.db.all<{ id: number }>("SELECT id FROM forums")) refreshForum(ctx, r.id);
+        for (const r of ctx.db.all<{ id: number }>("SELECT id FROM users")) refreshUser(ctx, r.id);
+        for (const r of ctx.db.all<{ id: number }>("SELECT id FROM posts WHERE status = 'visible'")) indexPost(ctx, r.id);
+      });
+      console.log("counters and search index rebuilt");
+      return;
+    }
+
+    case "mail-test": {
+      if (!pos[0]) throw new Error("usage: mcpbb mail-test <address>");
+      const ctx = createContext();
+      ctx.mail.enqueue({ to: pos[0], subject: `${ctx.settings.get("board.title")}: test`, text: "This is a test message from mcpBB." });
+      const n = await ctx.mail.flush();
+      const err = ctx.db.value<string>("SELECT error FROM mail_outbox ORDER BY id DESC LIMIT 1");
+      console.log(n ? "sent" : `not sent: ${err ?? "unknown error"}`);
+      return;
+    }
+
+    default:
+      console.error(`unknown command: ${cmd}\n`);
+      console.error(readFileSync(new URL(import.meta.url), "utf8").split("*/")[0].replace(/^\/\*\*?/, "").replace(/^ \* ?/gm, ""));
+      process.exit(2);
+  }
+}
+
+main().catch((e) => {
+  console.error(e instanceof Error ? e.message : e);
+  process.exit(1);
+});

@@ -1,0 +1,53 @@
+{
+  "name": "mcpbb",
+  "version": "0.1.0",
+  "description": "A modern, lightweight discussion forum with a built-in MCP server. Drop-in replacement for PunBB and FluxBB, with a one-command import.",
+  "scripts": {
+    "dev": "tsx watch --clear-screen=false src/cli/index.ts serve",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "start": "node --disable-warning=ExperimentalWarning bin/mcpbb.js serve"
+  },
+  "keywords": [
+    "forum",
+    "bulletin-board",
+    "punbb",
+    "fluxbb",
+    "mcp",
+    "model-context-protocol",
+    "sqlite"
+  ],
+  "author": "Petr Branis",
+  "license": "MIT",
+  "dependencies": {
+    "@hono/node-server": "^1.19.19",
+    "hono": "^4.13.23",
+    "markdown-it": "^14.3.3",
+    "mysql2": "^3.24.6",
+    "nodemailer": "^7.0.13"
+  },
+  "devDependencies": {
+    "@types/markdown-it": "^14.2.0",
+    "@types/node": "^22.20.7",
+    "@types/nodemailer": "^7.0.12",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "bin": {
+    "mcpbb": "bin/mcpbb.js"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "public",
+    "README.md",
+    "LICENSE"
+  ],
+  "main": "dist/main.js"
+}
