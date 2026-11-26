@@ -130,6 +130,7 @@ export const cs: Partial<Record<keyof typeof en, string>> & Record<string, strin
   "auth.registration_closed": "Registrace je teď uzavřená.",
   "auth.legacy_note": "Přecházíte ze starého fóra? Jméno i heslo platí dál.",
   "auth.resend": "Poslat potvrzovací odkaz znovu",
+  "auth.setup_needed": "Fórum zatím nemá administrátora. Otevřete odkaz pro nastavení z logu serveru, nebo spusťte: mcpbb create-admin",
   "auth.pending": "Účet ještě není aktivní. Potvrzovací odkaz najdete v e-mailu.",
 
   "err.login_failed": "Špatné jméno nebo heslo.",

@@ -82,7 +82,8 @@ export function csrfToken(ctx: Ctx, c: Context, session: SessionInfo | null): st
   return hmac(ctx, `csrf:a:${bid}`);
 }
 
-export function checkCsrf(ctx: Ctx, c: Context, session: SessionInfo | null, submitted: string | undefined): boolean {
+/** Rejects cross-site form posts by Sec-Fetch-Site / Origin (checked before the body is read). */
+export function checkOrigin(ctx: Ctx, c: Context): boolean {
   const site = c.req.header("sec-fetch-site");
   if (site && site !== "same-origin" && site !== "none") return false;
   const origin = c.req.header("origin");
@@ -93,8 +94,25 @@ export function checkCsrf(ctx: Ctx, c: Context, session: SessionInfo | null, sub
       return false;
     }
   }
-  if (!submitted) return false;
+  return true;
+}
+
+export function checkCsrf(ctx: Ctx, c: Context, session: SessionInfo | null, submitted: string | undefined): boolean {
+  if (!checkOrigin(ctx, c) || !submitted) return false;
   return safeEqual(submitted, csrfToken(ctx, c, session));
+}
+
+/**
+ * Client address. Behind N trusted proxies each one appends the address it saw to
+ * X-Forwarded-For, so the client is the N-th entry from the right — entries further
+ * left were sent by the client and can be forged.
+ */
+export function clientIp(ctx: Ctx, c: Context): string {
+  const socket = (c.env as any)?.incoming?.socket?.remoteAddress ?? "";
+  const hops = ctx.config.trustProxy;
+  if (!hops) return socket;
+  const chain = (c.req.header("x-forwarded-for") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  return chain.length >= hops ? chain[chain.length - hops] : chain[0] ?? socket;
 }
 
 // ---------------------------------------------------------------------------

@@ -126,6 +126,7 @@ export const en = {
   "auth.registration_closed": "Registration is currently closed.",
   "auth.legacy_note": "Moved here from the old forum? Your username and password still work.",
   "auth.resend": "Send the confirmation link again",
+  "auth.setup_needed": "This forum has no administrator yet. Open the setup link printed in the server log, or run: mcpbb create-admin",
   "auth.pending": "Your account is not activated yet. Check your email for the confirmation link.",
 
   "err.login_failed": "Wrong username or password.",

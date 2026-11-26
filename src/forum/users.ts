@@ -1,5 +1,5 @@
 import { now } from "../db/index.js";
-import { hashPassword, verifyPassword } from "../lib/password.js";
+import { hashPassword, verifyPassword, verifyPasswordAsync } from "../lib/password.js";
 import { EMAIL_RE, USERNAME_RE } from "../lib/util.js";
 import { audit } from "./audit.js";
 import { ForumError, type Ctx, type Role, type User, type Via } from "./types.js";
@@ -74,12 +74,11 @@ export function createUser(
   const username = validateUsername(ctx, data.username);
   const email = data.email ? validateEmail(ctx, data.email) : null;
   if (data.password !== undefined) validatePassword(data.password);
-  const first = (ctx.db.value<number>("SELECT COUNT(*) FROM users") ?? 0) === 0;
   const r = ctx.db.run(
     `INSERT INTO users (username, email, email_verified, password_hash, role, status, trusted, locale, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     username, email, data.emailVerified ? 1 : 0, data.password ? hashPassword(data.password) : null,
-    first ? "admin" : data.role ?? "member", data.status ?? "active", first ? 1 : 0, data.locale ?? null, now(),
+    data.role ?? "member", data.status ?? "active", data.role === "admin" ? 1 : 0, data.locale ?? null, now(),
   );
   return getUser(ctx, r.lastInsertRowid)!;
 }
@@ -93,6 +92,18 @@ export function authenticate(ctx: Ctx, login: string, password: string): User {
   if (v.rehash) ctx.db.run("UPDATE users SET password_hash = ? WHERE id = ?", hashPassword(password), user.id);
   return user;
 }
+
+export async function authenticateAsync(ctx: Ctx, login: string, password: string): Promise<User> {
+  const user = findLogin(ctx, login);
+  // unknown users still cost one scrypt, so response time does not reveal which names exist
+  const v = await verifyPasswordAsync(password, user?.password_hash ?? DUMMY_HASH);
+  if (!user || !v.ok || user.status === "deleted") throw new ForumError("unauthorized", "login_failed");
+  if (user.status === "banned") throw new ForumError("forbidden", "account_banned");
+  if (v.rehash) ctx.db.run("UPDATE users SET password_hash = ? WHERE id = ?", hashPassword(password), user.id);
+  return user;
+}
+
+const DUMMY_HASH = hashPassword("dummy password for timing");
 
 export function setPassword(ctx: Ctx, userId: number, password: string): void {
   validatePassword(password);

@@ -32,5 +32,13 @@ export const USERNAME_RE = /^[\p{L}\p{N}][\p{L}\p{N} ._-]{1,23}[\p{L}\p{N}]$/u;
 /** Only same-site relative paths are allowed as post-login destinations. */
 export function safeNext(next: unknown, fallback = "/"): string {
   const s = typeof next === "string" ? next : "";
-  return s.startsWith("/") && !s.startsWith("//") && !s.startsWith("/\\") ? s : fallback;
+  // browsers drop tabs/newlines and treat "\\" like "/", so "/\t/evil.example" would become "//evil.example"
+  if (!s.startsWith("/") || /[\u0000-\u0020\u007f\\]/.test(s)) return fallback;
+  try {
+    const u = new URL(s, "http://x.invalid");
+    if (u.origin !== "http://x.invalid") return fallback;
+    return u.pathname + u.search + u.hash;
+  } catch {
+    return fallback;
+  }
 }

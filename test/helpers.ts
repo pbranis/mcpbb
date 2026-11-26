@@ -34,6 +34,7 @@ export class Browser {
       for (const [k, v] of Object.entries(body)) for (const x of Array.isArray(v) ? v : [v]) p.append(k, x);
       payload = p.toString();
       h["content-type"] = "application/x-www-form-urlencoded";
+      h["content-length"] = String(Buffer.byteLength(payload));
     }
     const res = await this.app.request(`http://forum.test${path}`, { method, headers: h, body: payload });
     for (const sc of res.headers.getSetCookie()) {

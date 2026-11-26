@@ -15,7 +15,8 @@ export interface Config {
   host: string;
   port: number;
   secret: string;
-  trustProxy: boolean;
+  /** number of reverse proxies in front of the app (0 = use the socket address) */
+  trustProxy: number;
   noindex: boolean;
   themeDir: string | null;
   mail: {
@@ -82,7 +83,7 @@ export function loadConfig(overrides: Partial<Record<string, string>> = {}): Con
     host: env("MCPBB_HOST", env("HOST", "127.0.0.1")),
     port,
     secret,
-    trustProxy: flag("MCPBB_TRUST_PROXY"),
+    trustProxy: /^\d+$/.test(env("MCPBB_TRUST_PROXY")) ? Number(env("MCPBB_TRUST_PROXY")) : flag("MCPBB_TRUST_PROXY") ? 1 : 0,
     noindex: flag("MCPBB_NOINDEX"),
     themeDir: env("MCPBB_THEME_DIR") ? resolve(env("MCPBB_THEME_DIR")) : null,
     mail: {

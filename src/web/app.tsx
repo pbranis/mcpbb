@@ -13,12 +13,12 @@ import { miscRoutes } from "./routes/misc.js";
 import { moderationRoutes } from "./routes/moderation.js";
 import { postingRoutes } from "./routes/posting.js";
 import { publicRoutes } from "./routes/public.js";
-import { checkCsrf, csrfToken, loadSession } from "./security.js";
+import { checkCsrf, checkOrigin, clientIp, csrfToken, loadSession } from "./security.js";
 
 export const PUBLIC_DIR = fileURLToPath(new URL("../../public/", import.meta.url));
 
 /** Machine endpoints: no session cookies, no CSRF form token. */
-const MACHINE = /^\/(mcp|oauth\/(token|register|revoke)|\.well-known\/|unsubscribe)/;
+const MACHINE = /^\/(?:mcp|oauth\/(?:token|register|revoke)|\.well-known\/.*|unsubscribe)(?:\/|$)/;
 
 const DEFAULT_CSP =
   "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline' https:; font-src 'self' https: data:; " +
@@ -27,18 +27,18 @@ const DEFAULT_CSP =
 export function createApp(ctx: Ctx): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
   const csp = process.env.MCPBB_CSP ?? DEFAULT_CSP;
-  const maxBody = ctx.config.uploads.maxBytes * 10 + 1024 * 1024;
+  const maxUpload = ctx.config.uploads.maxBytes * 10 + 1024 * 1024;
+  const maxForm = 1024 * 1024;
 
   app.use("*", async (c, next) => {
-    // client IP: from the proxy header only when told to trust it
-    const fwd = ctx.config.trustProxy ? c.req.header("x-forwarded-for")?.split(",")[0]?.trim() : undefined;
-    const incoming = (c.env as any)?.incoming;
-    c.set("ip", fwd || incoming?.socket?.remoteAddress || "");
+    c.set("ip", clientIp(ctx, c));
 
     const path = c.req.path;
+    // "//host" would turn into a protocol-relative redirect to another site
+    if (path.startsWith("//")) return c.text("Not found", 404);
     if (path.length > 1 && path.endsWith("/") && c.req.method === "GET") {
       const u = new URL(c.req.url);
-      return c.redirect(path.replace(/\/+$/, "") + u.search, 301);
+      return c.redirect("/" + path.replace(/^\/+|\/+$/g, "") + u.search, 301);
     }
 
     const machine = MACHINE.test(path);
@@ -54,11 +54,16 @@ export function createApp(ctx: Ctx): Hono<AppEnv> {
     );
 
     if (c.req.method === "POST" && !machine) {
-      // the body size limit for all form posts (uploads included) is enforced here, before parsing
+      // Everything that can be decided without reading the body is decided first:
+      // cross-site posts, a missing length, size limits; uploads only from logged-in members.
+      const forbidden = () => c.var.render(c.var.t("err.csrf"), <p class="notice bad">{c.var.t("err.csrf")}</p>, { status: 403, noindex: true });
+      if (!checkOrigin(ctx, c)) return forbidden();
       const type = c.req.header("content-type") ?? "";
       const lenHeader = c.req.header("content-length");
-      if (lenHeader === undefined && type.includes("multipart")) return c.text("Length required", 411);
-      if (Number(lenHeader ?? 0) > maxBody) return c.text("Payload too large", 413);
+      if (lenHeader === undefined && (c.req.header("transfer-encoding") || type)) return c.text("Length required", 411);
+      const multipart = type.includes("multipart");
+      if (multipart && !session) return forbidden();
+      if (Number(lenHeader ?? 0) > (multipart ? maxUpload : maxForm)) return c.text("Payload too large", 413);
       let token: string | undefined;
       if (type.includes("form")) {
         const body = await c.req.parseBody({ all: true });

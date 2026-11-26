@@ -366,7 +366,7 @@ export const TOOLS: ToolDef[] = [
       const name = str(a, "username", { max: 100 });
       if (!id && !name) throw new ArgError("user_id or username is required");
       const u = id ? getUser(ctx, id) : getUserByName(ctx, name!);
-      if (!u || u.status === "deleted") throw new ForumError("not_found", "user_not_found");
+      if (!u || u.status === "deleted" || (u.status === "pending" && !isMod(p.user))) throw new ForumError("not_found", "user_not_found");
       const posts = userPosts(ctx, p.user, u.id, 10, 0);
       return {
         user: {

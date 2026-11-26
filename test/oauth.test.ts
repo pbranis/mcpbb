@@ -19,7 +19,7 @@ function makeCtx(): Ctx {
   const db = openDb(":memory:");
   const config: Config = {
     dataDir: "/nonexistent", dbPath: ":memory:", uploadsDir: "/nonexistent/uploads", publicUrl: ORIGIN,
-    host: "127.0.0.1", port: 0, secret: "test-secret-0123456789abcdef", trustProxy: false, noindex: false, themeDir: null,
+    host: "127.0.0.1", port: 0, secret: "test-secret-0123456789abcdef", trustProxy: 0, noindex: false, themeDir: null,
     mail: { mode: "log", redirectTo: null, from: "noreply@forum.test", smtp: null },
     uploads: { maxBytes: 1024 * 1024, types: [] },
     providers: { google: null, microsoft: null },
@@ -60,7 +60,7 @@ interface Setup { ctx: Ctx; app: ReturnType<typeof makeApp>; adminId: number; me
 
 function setup(): Setup {
   const ctx = makeCtx();
-  const admin = createUser(ctx, { username: "alice", email: "alice@example.com", password: "password123", emailVerified: true });
+  const admin = createUser(ctx, { username: "alice", email: "alice@example.com", password: "password123", emailVerified: true, role: "admin" });
   ctx.db.run("UPDATE users SET mcp_scopes = 'forum.read forum.write forum.moderate' WHERE id = ?", admin.id);
   const member = createUser(ctx, { username: "bob", email: "bob@example.com", password: "password123", emailVerified: true });
   return { ctx, app: makeApp(ctx), adminId: admin.id, memberId: member.id };

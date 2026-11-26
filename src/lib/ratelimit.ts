@@ -21,6 +21,12 @@ export class RateLimiter {
     return true;
   }
 
+  /** Hits recorded for `key` within the window, without adding one. */
+  count(key: string, windowSec: number): number {
+    const from = Date.now() - windowSec * 1000;
+    return (this.hits.get(key) ?? []).filter((x) => x > from).length;
+  }
+
   reset(key: string): void {
     this.hits.delete(key);
   }

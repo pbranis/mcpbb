@@ -7,7 +7,7 @@ import { Browser, testCtx } from "./helpers.js";
 function setup() {
   const ctx = testCtx();
   const app = createApp(ctx);
-  const admin = createUser(ctx, { username: "Alice", email: "alice@example.com", password: "alicepass1", emailVerified: true });
+  const admin = createUser(ctx, { username: "Alice", email: "alice@example.com", password: "alicepass1", emailVerified: true, role: "admin" });
   const cat = saveCategory(ctx, admin, { name: "Products" });
   const forumId = saveForum(ctx, admin, { categoryId: cat, name: "Engines", description: "Engine design" });
   return { ctx, app, admin, forumId };

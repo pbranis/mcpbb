@@ -2,13 +2,13 @@ import { Hono } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { raw } from "hono/html";
 import { now } from "../../db/index.js";
-import { authenticate, createUser, getUser, getUserByEmail, setPassword, validateEmail, validatePassword, validateUsername } from "../../forum/users.js";
+import { authenticateAsync, createUser, getUser, getUserByEmail, setPassword, validateEmail, validatePassword, validateUsername } from "../../forum/users.js";
 import { ForumError, type Ctx, type User } from "../../forum/types.js";
 import { t as tr } from "../../lib/i18n.js";
 import { beginLogin, finishLogin, providers, seal, unseal, type ProviderId } from "../../lib/oidc.js";
 import { limiter } from "../../lib/ratelimit.js";
 import { escapeHtml } from "../../lib/text.js";
-import { safeNext } from "../../lib/util.js";
+import { randomToken, safeEqual, safeNext } from "../../lib/util.js";
 import type { AppEnv, C } from "../env.js";
 import { BotFields } from "../components.js";
 import { ErrorBox, Hidden } from "../layout.js";
@@ -31,6 +31,11 @@ export function sendVerification(ctx: Ctx, user: User): void {
 
 export function authRoutes(ctx: Ctx) {
   const app = new Hono<AppEnv>();
+  // A fresh install has no administrator. Only whoever holds this link (printed in the server
+  // log) may create it, so a stranger who finds the site first cannot take it over.
+  const noUsers = () => (ctx.db.value<number>("SELECT COUNT(*) FROM users") ?? 0) === 0;
+  const setupToken = randomToken(18);
+  if (noUsers()) console.log(`No administrator yet. Create one at ${ctx.config.publicUrl}/register?setup=${setupToken} (or: mcpbb create-admin)`);
   const secure = ctx.config.publicUrl.startsWith("https://");
 
   function ProviderButtons({ c, next }: { c: C; next: string }) {
@@ -76,11 +81,22 @@ export function authRoutes(ctx: Ctx) {
     const body = await c.req.parseBody();
     const login = str(body.login).trim();
     const next = safeNext(str(body.next));
-    if (!limiter.hit(`login:${c.var.ip}`, 10, 900) || !limiter.hit(`login-user:${login.toLowerCase()}`, 10, 900)) {
+    // Only failures count against an account, and per account + address, so nobody can lock
+    // another member out by typing wrong passwords; a high per-account cap still stops guessing.
+    const who = login.toLowerCase();
+    const pairKey = `login-fail:${who}:${c.var.ip}`, userKey = `login-fail-user:${who}`;
+    if (!limiter.hit(`login:${c.var.ip}`, 30, 900) || limiter.count(pairKey, 900) >= 10 || limiter.count(userKey, 3600) >= 100) {
       return loginPage(c, { login, next, error: c.var.t("err.rate_limited") }, 429);
     }
     try {
-      const user = authenticate(ctx, login, str(body.password));
+      const user = await authenticateAsync(ctx, login, str(body.password)).catch((e) => {
+        if (e instanceof ForumError && e.message === "login_failed") {
+          limiter.hit(pairKey, 1000, 900);
+          limiter.hit(userKey, 1000, 3600);
+        }
+        throw e;
+      });
+      limiter.reset(pairKey);
       if (user.status === "pending") return loginPage(c, { login, next, error: c.var.t("auth.pending") }, 403);
       createSession(ctx, c, user);
       return c.redirect(next);
@@ -96,9 +112,13 @@ export function authRoutes(ctx: Ctx) {
   });
 
   // ------------------------------------------------------------------ register
-  const registerPage = (c: C, v: { username?: string; email?: string; error?: string | null } = {}, status = 200) => {
+  const registerPage = (c: C, v: { username?: string; email?: string; error?: string | null; setup?: string } = {}, status = 200) => {
     const t = c.var.t;
-    if (!ctx.settings.bool("registration.open")) {
+    const setup = v.setup ?? c.req.query("setup") ?? "";
+    if (noUsers() && !safeEqual(setup, setupToken)) {
+      return c.var.render(t("auth.register_title"), <div class="narrow"><h1>{t("auth.register_title")}</h1><p class="notice">{t("auth.setup_needed")}</p></div>, { status: 403, noindex: true });
+    }
+    if (!ctx.settings.bool("registration.open") && !noUsers()) {
       return c.var.render(t("auth.register_title"), <div class="narrow"><h1>{t("auth.register_title")}</h1><p class="notice">{t("auth.registration_closed")}</p></div>, { status: 403, noindex: true });
     }
     return c.var.render(t("auth.register_title"), (
@@ -108,6 +128,7 @@ export function authRoutes(ctx: Ctx) {
         <form method="post" action="/register" class="card">
           <Hidden c={c} />
           <BotFields ctx={ctx} />
+          {noUsers() && <input type="hidden" name="setup" value={setup} />}
           <ErrorBox message={v.error} />
           <label class="field"><span>{t("auth.username")}</span><input name="username" required minlength={3} maxlength={25} autocomplete="username" value={v.username ?? ""} /><span class="help">{t("auth.username_help")}</span></label>
           <label class="field"><span>{t("auth.email")}</span><input name="email" type="email" required autocomplete="email" value={v.email ?? ""} /><span class="help">{t("auth.email_help")}</span></label>
@@ -123,10 +144,13 @@ export function authRoutes(ctx: Ctx) {
   app.get("/register", (c) => (c.var.user ? c.redirect("/") : registerPage(c)));
 
   app.post("/register", async (c) => {
-    if (!ctx.settings.bool("registration.open")) return registerPage(c);
     const body = await c.req.parseBody();
+    const setup = str(body.setup);
+    const firstRun = noUsers();
+    if (firstRun && !safeEqual(setup, setupToken)) return registerPage(c, { setup });
+    if (!firstRun && !ctx.settings.bool("registration.open")) return registerPage(c);
     const username = str(body.username).trim(), email = str(body.email).trim(), password = str(body.password);
-    const fail = (key: string, status = 400) => registerPage(c, { username, email, error: c.var.t(`err.${key}`) }, status);
+    const fail = (key: string, status = 400) => registerPage(c, { username, email, setup, error: c.var.t(`err.${key}`) }, status);
     const stamp = checkFormStamp(ctx, body as Record<string, unknown>, 4);
     if (stamp === "bot") return fail("spam_check");
     if (stamp === "fast") return fail("too_fast");
@@ -137,13 +161,13 @@ export function authRoutes(ctx: Ctx) {
       validateEmail(ctx, email);
       validatePassword(password);
       if (ctx.db.get("SELECT 1 FROM bans WHERE kind = 'ip' AND value = ?", c.var.ip)) throw new ForumError("forbidden", "email_banned");
-      const user = createUser(ctx, { username, email, password, status: "pending", locale: c.var.locale });
-      // the very first account (the installer) is activated immediately
-      if (user.role === "admin") {
-        ctx.db.run("UPDATE users SET status = 'active', email_verified = 1 WHERE id = ?", user.id);
-        createSession(ctx, c, getUser(ctx, user.id)!);
+      if (firstRun) {
+        // the installer, holding the setup link from the server log
+        const admin = createUser(ctx, { username, email, password, role: "admin", emailVerified: true, locale: c.var.locale });
+        createSession(ctx, c, admin);
         return c.redirect("/admin");
       }
+      const user = createUser(ctx, { username, email, password, status: "pending", locale: c.var.locale });
       sendVerification(ctx, user);
       return c.var.render(c.var.t("auth.register_title"), (
         <div class="narrow"><h1>{c.var.t("auth.register_title")}</h1><p class="notice ok">{c.var.t("auth.verify_sent", { email })}</p></div>
@@ -276,7 +300,19 @@ export function authRoutes(ctx: Ctx) {
     const link = ctx.db.get<{ user_id: number }>("SELECT user_id FROM user_identities WHERE provider = ? AND subject = ?", p.id, id.subject);
     if (link) user = getUser(ctx, link.user_id);
     if (!user && id.email && id.emailTrusted) {
-      user = getUserByEmail(ctx, id.email);
+      const byEmail = getUserByEmail(ctx, id.email);
+      if (byEmail && byEmail.status !== "banned" && byEmail.status !== "deleted" && !(byEmail.email_verified && byEmail.status === "active")) {
+        // Somebody registered this address but never confirmed it. The provider has just proved
+        // who owns the mailbox, so the account goes to them — without the unconfirmed password
+        // or any other way in that the registrant may have set up.
+        ctx.db.tx(() => {
+          ctx.db.run("UPDATE users SET password_hash = NULL, email_verified = 1, status = 'active' WHERE id = ?", byEmail.id);
+          for (const table of ["sessions", "user_identities", "api_tokens", "oauth_grants", "tokens"]) {
+            ctx.db.run(`DELETE FROM ${table} WHERE user_id = ?`, byEmail.id);
+          }
+        });
+      }
+      user = byEmail ? getUser(ctx, byEmail.id) : undefined;
       if (user) ctx.db.run("INSERT OR IGNORE INTO user_identities (provider, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)", p.id, id.subject, user.id, id.email, now());
     }
     if (!user) {
@@ -284,8 +320,9 @@ export function authRoutes(ctx: Ctx) {
       const base = (id.name || id.email?.split("@")[0] || "user").replace(/[^\p{L}\p{N} ._-]+/gu, "").trim().slice(0, 20) || "user";
       let username = base.length >= 3 ? base : `${base}user`;
       for (let i = 2; ctx.db.get("SELECT 1 FROM users WHERE username = ?", username); i++) username = `${base.slice(0, 20)} ${i}`;
-      const email = id.email && !getUserByEmail(ctx, id.email) ? id.email : null;
-      user = createUser(ctx, { username, email, emailVerified: !!email && id.emailTrusted, locale: c.var.locale });
+      // an address the provider does not vouch for is never stored: it could be someone else's
+      const email = id.email && id.emailTrusted && !getUserByEmail(ctx, id.email) ? id.email : null;
+      user = createUser(ctx, { username, email, emailVerified: !!email, locale: c.var.locale });
       ctx.db.run("INSERT INTO user_identities (provider, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)", p.id, id.subject, user.id, id.email, now());
     }
     if (user.status === "banned" || user.status === "deleted") return fail(t("err.account_banned"));

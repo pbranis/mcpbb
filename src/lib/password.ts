@@ -3,7 +3,7 @@
  * Legacy hashes carried over from PunBB / FluxBB imports are verified as-is
  * and replaced with scrypt on the next successful login.
  */
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from "node:crypto";
 
 const N = 16384, R = 8, P = 1, KEYLEN = 32;
 
@@ -67,4 +67,19 @@ export function legacyHash(password: string | null, salt: string | null): string
   if (/^[0-9a-f]{40}$/.test(p)) return `sha1$${p}`;
   if (/^[0-9a-f]{32}$/.test(p)) return `md5$${p}`;
   return null;
+}
+
+const scryptAsync = (pw: string, salt: Buffer, len: number, opts: { N: number; r: number; p: number; maxmem: number }) =>
+  new Promise<Buffer>((resolve, reject) => scrypt(pw, salt, len, opts, (err, key) => (err ? reject(err) : resolve(key))));
+
+/** Same as verifyPassword, but scrypt runs on the libuv thread pool instead of blocking the event loop. */
+export async function verifyPasswordAsync(password: string, stored: string | null | undefined): Promise<VerifyResult> {
+  if (!stored?.startsWith("scrypt$")) return verifyPassword(password, stored);
+  const [, n, r, p, salt, key] = stored.split("$");
+  const expected = Buffer.from(key, "base64url");
+  const got = await scryptAsync(password.normalize("NFC"), Buffer.from(salt, "base64url"), expected.length, {
+    N: Number(n), r: Number(r), p: Number(p), maxmem: 64 * 1024 * 1024,
+  });
+  const ok = got.length === expected.length && timingSafeEqual(got, expected);
+  return { ok, rehash: ok && (Number(n) !== N || Number(r) !== R || Number(p) !== P) };
 }
