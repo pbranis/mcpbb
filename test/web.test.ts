@@ -9,7 +9,7 @@ function setup() {
   const app = createApp(ctx);
   const admin = createUser(ctx, { username: "Alice", email: "alice@example.com", password: "alicepass1", emailVerified: true });
   const cat = saveCategory(ctx, admin, { name: "Products" });
-  const forumId = saveForum(ctx, admin, { categoryId: cat, name: "ATENA", description: "Nonlinear analysis" });
+  const forumId = saveForum(ctx, admin, { categoryId: cat, name: "Engines", description: "Engine design" });
   return { ctx, app, admin, forumId };
 }
 
@@ -25,11 +25,11 @@ describe("web", () => {
     const b = new Browser(app);
     const home = await b.get("/");
     expect(home.status).toBe(200);
-    expect(home.text).toContain("ATENA");
+    expect(home.text).toContain("Engines");
     const forum = await b.get(`/forum/${forumId}`);
     expect(forum.status).toBe(301);
-    expect(forum.location).toBe(`/forum/${forumId}/atena`);
-    expect((await b.get(`/forum/${forumId}/atena`)).text).toContain("Nonlinear analysis");
+    expect(forum.location).toBe(`/forum/${forumId}/engines`);
+    expect((await b.get(`/forum/${forumId}/engines`)).text).toContain("Engine design");
   });
 
   it("rejects form posts without a CSRF token", async () => {
@@ -118,7 +118,7 @@ describe("web", () => {
     const b = new Browser(app);
     expect((await b.get(`/viewtopic.php?id=${topic.id}`)).location).toBe(`/topic/${topic.id}/old-topic`);
     expect((await b.get(`/viewtopic.php?pid=${r2.id}`)).location).toBe(`/topic/${topic.id}/old-topic#p${r2.id}`);
-    expect((await b.get(`/viewforum.php?id=${forumId}&p=2`)).location).toBe(`/forum/${forumId}/atena?page=2`);
+    expect((await b.get(`/viewforum.php?id=${forumId}&p=2`)).location).toBe(`/forum/${forumId}/engines?page=2`);
     expect((await b.get(`/extern.php?action=feed&tid=${topic.id}&type=rss`)).location).toBe(`/topic/${topic.id}/feed.xml`);
     expect((await b.get(`/topic${topic.id}.html`)).location).toBe(`/topic/${topic.id}/old-topic`);
     expect((await b.get(`/post${post.id}.html`)).status).toBe(301);

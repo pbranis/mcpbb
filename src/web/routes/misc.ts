@@ -214,7 +214,7 @@ ${entries}
       return c.redirect("/", 301);
     });
   }
-  // PunBB "file based" SEF URLs: topic123.html, topic123-some-title.html, forum1-atena.html, post456.html, user7.html
+  // PunBB "file based" SEF URLs: topic123.html, topic123-some-title.html, forum1-general.html, post456.html, user7.html
   app.get("/:sef{(forum|topic|post|user)[0-9]+(-[^/]*)?\\.html}", (c) => {
     const m = c.req.param("sef").match(/^(forum|topic|post|user)(\d+)/)!;
     const id = Number(m[2]);

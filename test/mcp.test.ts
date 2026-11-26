@@ -32,7 +32,7 @@ function setup() {
   db.run("UPDATE users SET mcp_scopes = 'forum.read forum.write forum.moderate' WHERE id = ?", admin.id);
   const member = createUser(ctx, { username: "bob", email: "bob@example.com", password: "password123", emailVerified: true });
   db.run("INSERT INTO categories (id, name) VALUES (1, 'Products')");
-  db.run("INSERT INTO forums (id, category_id, name, slug, description) VALUES (1, 1, 'ATENA', 'atena', 'Nonlinear analysis')");
+  db.run("INSERT INTO forums (id, category_id, name, slug, description) VALUES (1, 1, 'Engines', 'engines', 'Engine design')");
   db.run("INSERT INTO forums (id, category_id, name, slug, description) VALUES (2, 1, 'Archive', 'archive', 'Old stuff')");
   const app = new Hono<AppEnv>();
   app.use("*", async (c, next) => {
@@ -130,7 +130,7 @@ describe("tools", () => {
 
     const ov = await tool(s, tok, "forum_overview");
     expect(ov.isError).toBe(false);
-    expect(ov.structuredContent.categories[0].forums.map((f: any) => f.name)).toEqual(["ATENA", "Archive"]);
+    expect(ov.structuredContent.categories[0].forums.map((f: any) => f.name)).toEqual(["Engines", "Archive"]);
     expect(JSON.parse(ov.content[0].text).board.url).toBe(ORIGIN);
 
     // a member asks a question from the web
