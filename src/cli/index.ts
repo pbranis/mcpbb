@@ -10,6 +10,7 @@
  *   mcpbb user <name> [--role admin|moderator|member] [--staff on|off] [--mcp "forum.read forum.write"]
  *                     [--password <pw>] [--title <text>] [--trusted on|off]
  *   mcpbb create-admin <name> <email> <password>
+ *   mcpbb reset-link <name>              print a one-time password reset link (valid 2 hours)
  *   mcpbb set <setting.key> <value>     e.g. mcpbb set board.title "My forum"
  *   mcpbb reindex                       rebuild counters and the search index
  *   mcpbb backup <file.db>              consistent copy of the database (VACUUM INTO), safe while serving
@@ -128,6 +129,15 @@ async function main() {
       );
       const after = getUserByName(ctx, u.username)!;
       console.log(`${after.username} (#${after.id}): role=${after.role} status=${after.status} staff=${after.is_staff} trusted=${after.trusted} mcp="${after.mcp_scopes}"`);
+      return;
+    }
+
+    case "reset-link": {
+      const ctx = createContext();
+      const u = pos[0] ? getUserByName(ctx, pos[0]) : undefined;
+      if (!u) throw new Error(`user not found: ${pos[0] ?? ""}`);
+      const { issueToken } = await import("../web/security.js");
+      console.log(`${ctx.config.publicUrl}/reset?token=${issueToken(ctx, "reset", u.id, 2 * 3600)}`);
       return;
     }
 
