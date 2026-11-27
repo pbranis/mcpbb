@@ -12,7 +12,7 @@ import { randomToken, safeEqual, safeNext } from "../../lib/util.js";
 import type { AppEnv, C } from "../env.js";
 import { AuthCard, BotFields } from "../components.js";
 import { Callout, ErrorBox, Hidden } from "../layout.js";
-import { Icon } from "../icons.js";
+import { Icon, ProviderLogo } from "../icons.js";
 import { checkFormStamp, checkPow, consumeToken, createSession, destroySession, issueToken, peekToken, powChallenge } from "../security.js";
 
 const OIDC_COOKIE = "mcpbb_oidc";
@@ -45,7 +45,7 @@ export function authRoutes(ctx: Ctx) {
     return (
       <div class="providers">
         {list.map((p) => (
-          <a class="btn btn-secondary provider" href={`/auth/${p.id}?next=${encodeURIComponent(next)}`}>{c.var.t("auth.continue_with", { provider: p.label })}</a>
+          <a class="btn btn-secondary provider" href={`/auth/${p.id}?next=${encodeURIComponent(next)}`}><ProviderLogo id={p.id} />{c.var.t("auth.continue_with", { provider: p.label })}</a>
         ))}
         <p class="or">{c.var.t("auth.or")}</p>
       </div>
