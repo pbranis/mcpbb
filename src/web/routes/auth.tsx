@@ -10,8 +10,9 @@ import { limiter } from "../../lib/ratelimit.js";
 import { escapeHtml } from "../../lib/text.js";
 import { randomToken, safeEqual, safeNext } from "../../lib/util.js";
 import type { AppEnv, C } from "../env.js";
-import { BotFields } from "../components.js";
-import { ErrorBox, Hidden } from "../layout.js";
+import { AuthCard, BotFields } from "../components.js";
+import { Callout, ErrorBox, Hidden } from "../layout.js";
+import { Icon } from "../icons.js";
 import { checkFormStamp, consumeToken, createSession, destroySession, issueToken, peekToken } from "../security.js";
 
 const OIDC_COOKIE = "mcpbb_oidc";
@@ -44,9 +45,9 @@ export function authRoutes(ctx: Ctx) {
     return (
       <div class="providers">
         {list.map((p) => (
-          <a class="button ghost provider" href={`/auth/${p.id}?next=${encodeURIComponent(next)}`}>{c.var.t("auth.continue_with", { provider: p.label })}</a>
+          <a class="btn btn-secondary provider" href={`/auth/${p.id}?next=${encodeURIComponent(next)}`}>{c.var.t("auth.continue_with", { provider: p.label })}</a>
         ))}
-        <p class="or"><span>{c.var.t("auth.or")}</span></p>
+        <p class="or">{c.var.t("auth.or")}</p>
       </div>
     );
   }
@@ -56,22 +57,25 @@ export function authRoutes(ctx: Ctx) {
     const t = c.var.t;
     const next = safeNext(v.next ?? c.req.query("next"));
     return c.var.render(t("auth.login_title"), (
-      <div class="narrow">
-        <h1>{t("auth.login_title")}</h1>
+      <AuthCard
+        title={t("auth.welcome_back")}
+        sub={t("auth.login_sub", { board: ctx.settings.get("board.title") })}
+        foot={ctx.settings.bool("registration.open") ? raw(t("auth.no_account", { link: `<a href="/register">${escapeHtml(t("nav.register"))}</a>` })) : undefined}
+      >
         <ProviderButtons c={c} next={next} />
-        <form method="post" action="/login" class="card">
+        <form method="post" action="/login">
           <Hidden c={c} />
           <input type="hidden" name="next" value={next} />
           <ErrorBox message={v.error} />
-          <label class="field"><span>{t("auth.login_name")}</span><input name="login" required autocomplete="username" value={v.login ?? ""} autofocus /></label>
-          <label class="field"><span>{t("auth.password")}</span><input name="password" type="password" required autocomplete="current-password" /></label>
-          <div class="actions"><button class="button">{t("auth.login")}</button> <a href="/reset">{t("auth.forgot")}</a></div>
-          <p class="help">{t("auth.legacy_note")}</p>
+          <label class="field"><span class="label">{t("auth.login_name")}</span><input class="input" name="login" required autocomplete="username" value={v.login ?? ""} autofocus /></label>
+          <div class="field">
+            <div class="label-row"><label for="password" class="label">{t("auth.password")}</label><a href="/reset" class="small">{t("auth.forgot")}</a></div>
+            <input class="input" id="password" name="password" type="password" required autocomplete="current-password" />
+          </div>
+          <button class="btn btn-primary btn-block btn-lg">{t("auth.login")}</button>
         </form>
-        {ctx.settings.bool("registration.open") && (
-          <p>{raw(t("auth.no_account", { link: `<a href="/register">${escapeHtml(t("nav.register"))}</a>` }))}</p>
-        )}
-      </div>
+        <p class="auth-note"><Icon name="info" size={14} />{t("auth.legacy_note")}</p>
+      </AuthCard>
     ), { status, noindex: true });
   };
 
@@ -116,28 +120,33 @@ export function authRoutes(ctx: Ctx) {
     const t = c.var.t;
     const setup = v.setup ?? c.req.query("setup") ?? "";
     if (noUsers() && !safeEqual(setup, setupToken)) {
-      return c.var.render(t("auth.register_title"), <div class="narrow"><h1>{t("auth.register_title")}</h1><p class="notice">{t("auth.setup_needed")}</p></div>, { status: 403, noindex: true });
+      return c.var.render(t("auth.register_title"), <AuthCard title={t("auth.register_title")}><Callout kind="info">{t("auth.setup_needed")}</Callout></AuthCard>, { status: 403, noindex: true });
     }
     if (!ctx.settings.bool("registration.open") && !noUsers()) {
-      return c.var.render(t("auth.register_title"), <div class="narrow"><h1>{t("auth.register_title")}</h1><p class="notice">{t("auth.registration_closed")}</p></div>, { status: 403, noindex: true });
+      return c.var.render(t("auth.register_title"), <AuthCard title={t("auth.register_title")}><Callout kind="info">{t("auth.registration_closed")}</Callout></AuthCard>, { status: 403, noindex: true });
     }
     return c.var.render(t("auth.register_title"), (
-      <div class="narrow">
-        <h1>{t("auth.register_title")}</h1>
+      <AuthCard
+        title={t("auth.register_title")}
+        sub={t("auth.register_sub")}
+        foot={raw(t("auth.have_account", { link: `<a href="/login">${escapeHtml(t("nav.login"))}</a>` }))}
+      >
         <ProviderButtons c={c} next="/" />
-        <form method="post" action="/register" class="card">
+        <form method="post" action="/register">
           <Hidden c={c} />
           <BotFields ctx={ctx} />
           {noUsers() && <input type="hidden" name="setup" value={setup} />}
           <ErrorBox message={v.error} />
-          <label class="field"><span>{t("auth.username")}</span><input name="username" required minlength={3} maxlength={25} autocomplete="username" value={v.username ?? ""} /><span class="help">{t("auth.username_help")}</span></label>
-          <label class="field"><span>{t("auth.email")}</span><input name="email" type="email" required autocomplete="email" value={v.email ?? ""} /><span class="help">{t("auth.email_help")}</span></label>
-          <label class="field"><span>{t("auth.password")}</span><input name="password" type="password" required minlength={8} autocomplete="new-password" /><span class="help">{t("auth.password_help")}</span></label>
-          <label class="field"><span>{t("auth.password_confirm")}</span><input name="password2" type="password" required minlength={8} autocomplete="new-password" /></label>
-          <div class="actions"><button class="button">{t("auth.register")}</button></div>
+          <label class="field"><span class="label">{t("auth.username")}</span><input class="input" name="username" required minlength={3} maxlength={25} autocomplete="username" value={v.username ?? ""} /><span class="help">{t("auth.username_help")}</span></label>
+          <label class="field"><span class="label">{t("auth.email")}</span><input class="input" name="email" type="email" required autocomplete="email" value={v.email ?? ""} /><span class="help">{t("auth.email_help")}</span></label>
+          <div class="field-pair">
+            <label class="field"><span class="label">{t("auth.password")}</span><input class="input" name="password" type="password" required minlength={8} autocomplete="new-password" /></label>
+            <label class="field"><span class="label">{t("auth.password_confirm")}</span><input class="input" name="password2" type="password" required minlength={8} autocomplete="new-password" /></label>
+          </div>
+          <p class="help field-help">{t("auth.password_help")}</p>
+          <button class="btn btn-primary btn-block btn-lg">{t("auth.register")}</button>
         </form>
-        <p>{raw(t("auth.have_account", { link: `<a href="/login">${escapeHtml(t("nav.login"))}</a>` }))}</p>
-      </div>
+      </AuthCard>
     ), { status, noindex: true });
   };
 
@@ -170,7 +179,7 @@ export function authRoutes(ctx: Ctx) {
       const user = createUser(ctx, { username, email, password, status: "pending", locale: c.var.locale });
       sendVerification(ctx, user);
       return c.var.render(c.var.t("auth.register_title"), (
-        <div class="narrow"><h1>{c.var.t("auth.register_title")}</h1><p class="notice ok">{c.var.t("auth.verify_sent", { email })}</p></div>
+        <AuthCard title={c.var.t("auth.check_inbox")}><div class="auth-icon"><Icon name="checkCircle" size={28} /></div><p class="auth-text">{c.var.t("auth.verify_sent", { email })}</p></AuthCard>
       ), { noindex: true });
     } catch (e) {
       if (e instanceof ForumError) return fail(e.message, e.status);
@@ -207,28 +216,25 @@ export function authRoutes(ctx: Ctx) {
     if (token) {
       if (!peekToken(ctx, "reset", token)) return c.redirect("/reset?error=token_invalid");
       return c.var.render(t("auth.reset_title"), (
-        <div class="narrow">
-          <h1>{t("auth.reset_title")}</h1>
-          <form method="post" action="/reset/set" class="card">
+        <AuthCard title={t("auth.reset_title")} sub={t("auth.password_help")}>
+          <form method="post" action="/reset/set">
             <Hidden c={c} />
             <input type="hidden" name="token" value={token} />
-            <label class="field"><span>{t("auth.new_password")}</span><input name="password" type="password" required minlength={8} autocomplete="new-password" /></label>
-            <label class="field"><span>{t("auth.password_confirm")}</span><input name="password2" type="password" required minlength={8} autocomplete="new-password" /></label>
-            <div class="actions"><button class="button">{t("auth.set_password")}</button></div>
+            <label class="field"><span class="label">{t("auth.new_password")}</span><input class="input" name="password" type="password" required minlength={8} autocomplete="new-password" autofocus /></label>
+            <label class="field"><span class="label">{t("auth.password_confirm")}</span><input class="input" name="password2" type="password" required minlength={8} autocomplete="new-password" /></label>
+            <button class="btn btn-primary btn-block btn-lg">{t("auth.set_password")}</button>
           </form>
-        </div>
+        </AuthCard>
       ), { noindex: true });
     }
     return c.var.render(t("auth.reset_title"), (
-      <div class="narrow">
-        <h1>{t("auth.reset_title")}</h1>
-        <form method="post" action="/reset" class="card">
+      <AuthCard title={t("auth.reset_title")} sub={t("auth.reset_intro")} foot={<a href="/login">← {t("nav.login")}</a>}>
+        <form method="post" action="/reset">
           <Hidden c={c} />
-          <p>{t("auth.reset_intro")}</p>
-          <label class="field"><span>{t("auth.email")}</span><input name="email" type="email" required autocomplete="email" /></label>
-          <div class="actions"><button class="button">{t("auth.reset_send")}</button></div>
+          <label class="field"><span class="label">{t("auth.email")}</span><input class="input" name="email" type="email" required autocomplete="email" autofocus /></label>
+          <button class="btn btn-primary btn-block btn-lg">{t("auth.reset_send")}</button>
         </form>
-      </div>
+      </AuthCard>
     ), { noindex: true });
   });
 
@@ -288,7 +294,7 @@ export function authRoutes(ctx: Ctx) {
     const pending = unseal(ctx.config.secret, getCookie(c, OIDC_COOKIE) ?? "");
     deleteCookie(c, OIDC_COOKIE, { path: "/auth" });
     const fail = (detail: string) =>
-      c.var.render(t("auth.login_title"), <div class="narrow"><p class="notice bad">{t("err.provider", { provider: p.label, detail })}</p><p><a href="/login">{t("nav.login")}</a></p></div>, { status: 400, noindex: true });
+      c.var.render(t("auth.login_title"), <AuthCard title={t("auth.login_title")} foot={<a href="/login">← {t("nav.login")}</a>}><Callout kind="bad">{t("err.provider", { provider: p.label, detail })}</Callout></AuthCard>, { status: 400, noindex: true });
     if (!pending || pending.p !== p.id) return fail("state");
     let id;
     try {

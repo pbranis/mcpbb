@@ -1,13 +1,15 @@
 import { Hono } from "hono";
 import { ForumError, type Ctx, type User } from "../../forum/types.js";
 import { mcpScopesOf, setPassword, validateEmail } from "../../forum/users.js";
-import { topicPath } from "../../forum/urls.js";
+import { topicPath, userPath } from "../../forum/urls.js";
 import { SUPPORTED_LOCALES, t as tr } from "../../lib/i18n.js";
 import { verifyPassword } from "../../lib/password.js";
 import { limiter } from "../../lib/ratelimit.js";
 import { createApiToken, listApiTokens, listGrants, revokeApiToken, revokeGrant } from "../../mcp/tokens.js";
 import type { AppEnv, C } from "../env.js";
-import { ErrorBox, Hidden, Time } from "../layout.js";
+import { Callout, ErrorBox, Hidden, Time } from "../layout.js";
+import { Empty, PageHead, SettingsSection } from "../components.js";
+import { Icon } from "../icons.js";
 import { issueToken } from "../security.js";
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
@@ -36,104 +38,116 @@ export function accountRoutes(ctx: Ctx) {
     const grants = scopes.length ? listGrants(ctx, u.id) : [];
     const tokens = scopes.length ? listApiTokens(ctx, u.id) : [];
     return c.var.render(t("profile.settings"), (
-      <div class="narrow wide">
-        <h1>{t("profile.settings")}</h1>
+      <>
+        <PageHead
+          title={t("profile.settings")}
+          actions={<a class="btn btn-secondary" href={userPath(u)}><Icon name="user" />{t("profile.view_profile")}</a>}
+        />
         <ErrorBox message={extra.error} />
+        <div class="settings">
+          <SettingsSection title={t("profile.preferences")} desc={t("profile.preferences_desc")}>
+            <form method="post" action="/settings" class="card">
+              <Hidden c={c} />
+              <label class="field"><span class="label">{t("profile.language")}</span>
+                <select name="locale">
+                  <option value="">{t("profile.language_auto")}</option>
+                  {SUPPORTED_LOCALES.map((l) => <option value={l} selected={u.locale === l}>{LANG_NAMES[l] ?? l}</option>)}
+                </select>
+              </label>
+              <label class="check"><input type="checkbox" name="notify_replies" value="1" checked={!!u.notify_replies} /> {t("profile.notify_replies")}</label>
+              <div class="card-foot"><button class="btn btn-primary">{t("admin.save")}</button></div>
+            </form>
+          </SettingsSection>
 
-        <form method="post" action="/settings" class="card">
-          <Hidden c={c} />
-          <label class="field"><span>{t("profile.language")}</span>
-            <select name="locale">
-              <option value="">{t("profile.language_auto")}</option>
-              {SUPPORTED_LOCALES.map((l) => <option value={l} selected={u.locale === l}>{LANG_NAMES[l] ?? l}</option>)}
-            </select>
-          </label>
-          <label class="check"><input type="checkbox" name="notify_replies" value="1" checked={!!u.notify_replies} /> {t("profile.notify_replies")}</label>
-          <div class="actions"><button class="button">{t("admin.save")}</button></div>
-        </form>
+          <SettingsSection title={t("profile.email_section")} desc={t("profile.email_desc")}>
+            <form method="post" action="/settings/email" class="card">
+              <Hidden c={c} />
+              <label class="field"><span class="label">{t("auth.email")}</span><input class="input" name="email" type="email" required value={u.email ?? ""} /></label>
+              <div class="card-foot"><button class="btn btn-secondary">{t("profile.change_email")}</button></div>
+            </form>
+          </SettingsSection>
 
-        <form method="post" action="/settings/email" class="card">
-          <Hidden c={c} />
-          <h2 class="card-title">{t("profile.email_section")}</h2>
-          <label class="field"><span>{t("auth.email")}</span><input name="email" type="email" required value={u.email ?? ""} /></label>
-          <div class="actions"><button class="button ghost">{t("admin.save")}</button></div>
-        </form>
+          <SettingsSection title={t("profile.change_password")} desc={u.password_hash ? t("auth.password_help") : t("profile.password_none")}>
+            <form method="post" action="/settings/password" class="card">
+              <Hidden c={c} />
+              {u.password_hash && <label class="field"><span class="label">{t("profile.current_password")}</span><input class="input" name="current" type="password" required autocomplete="current-password" /></label>}
+              <div class="field-pair">
+                <label class="field"><span class="label">{t("auth.new_password")}</span><input class="input" name="password" type="password" required minlength={8} autocomplete="new-password" /></label>
+                <label class="field"><span class="label">{t("auth.password_confirm")}</span><input class="input" name="password2" type="password" required minlength={8} autocomplete="new-password" /></label>
+              </div>
+              <div class="card-foot"><button class="btn btn-secondary">{t("auth.set_password")}</button></div>
+            </form>
+          </SettingsSection>
 
-        <form method="post" action="/settings/password" class="card">
-          <Hidden c={c} />
-          <h2 class="card-title">{t("profile.change_password")}</h2>
-          {u.password_hash
-            ? <label class="field"><span>{t("profile.current_password")}</span><input name="current" type="password" required autocomplete="current-password" /></label>
-            : <p class="help">{t("profile.password_none")}</p>}
-          <label class="field"><span>{t("auth.new_password")}</span><input name="password" type="password" required minlength={8} autocomplete="new-password" /></label>
-          <label class="field"><span>{t("auth.password_confirm")}</span><input name="password2" type="password" required minlength={8} autocomplete="new-password" /></label>
-          <div class="actions"><button class="button ghost">{t("auth.set_password")}</button></div>
-        </form>
-
-        {identities.length > 0 && (
-          <section class="card">
-            <h2 class="card-title">{t("profile.connected")}</h2>
-            <ul>{identities.map((i) => <li>{i.provider} {i.email && <span class="muted">({i.email})</span>}</li>)}</ul>
-          </section>
-        )}
-
-        <section class="card">
-          <h2 class="card-title">{t("profile.subscriptions")}</h2>
-          {subs.length === 0 ? <p class="empty">{t("profile.no_subscriptions")}</p> : (
-            <ul class="plain">
-              {subs.map((s) => (
-                <li>
-                  <a href={topicPath(s)}>{s.subject}</a>{" "}
-                  <form method="post" action={`/topic/${s.id}/subscribe`} class="inline"><Hidden c={c} /><button class="link small" name="on" value="0">{t("topic.unsubscribe")}</button></form>
-                </li>
-              ))}
-            </ul>
+          {identities.length > 0 && (
+            <SettingsSection title={t("profile.connected")}>
+              <div class="card list-card">
+                {identities.map((i) => (
+                  <div class="list-row"><Icon name="link" /><strong class="cap">{i.provider}</strong>{i.email && <span class="muted">{i.email}</span>}</div>
+                ))}
+              </div>
+            </SettingsSection>
           )}
-        </section>
 
-        <section class="card">
-          <h2 class="card-title">{t("profile.mcp")}</h2>
-          {scopes.length === 0 ? <p class="muted">{t("profile.mcp_none")}</p> : (
-            <>
-              <p>{t("profile.mcp_intro")}</p>
-              <p><code class="copy">{ctx.config.publicUrl}/mcp</code></p>
-              <p class="muted small">{t("profile.mcp_scopes", { scopes: scopes.join(", ") })}</p>
-              <h3>{t("profile.apps")}</h3>
-              {grants.length === 0 ? <p class="empty">{t("profile.no_apps")}</p> : (
-                <ul class="plain">
-                  {grants.map((g) => (
-                    <li>
-                      <strong>{g.client_name}</strong> <span class="muted small">{g.scopes} · {g.last_used_at ? <>{t("profile.last_used", { date: "" })}<Time c={c} ts={g.last_used_at} /></> : t("profile.never_used")}</span>{" "}
-                      <form method="post" action={`/settings/grants/${encodeURIComponent(g.id)}/revoke`} class="inline"><Hidden c={c} /><button class="link small danger">{t("profile.revoke")}</button></form>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <h3>{t("profile.tokens")}</h3>
-              <p class="muted small">{t("profile.tokens_intro")}</p>
-              {extra.token && (
-                <p class="notice ok">{t("profile.token_created")}<br /><code class="copy">{extra.token}</code></p>
-              )}
-              {tokens.length > 0 && (
-                <ul class="plain">
-                  {tokens.map((k) => (
-                    <li>
-                      <strong>{k.name}</strong> <span class="muted small">{k.scopes} · {k.last_used_at ? <>{t("profile.last_used", { date: "" })}<Time c={c} ts={k.last_used_at} /></> : t("profile.never_used")}</span>{" "}
-                      <form method="post" action={`/settings/tokens/${k.id}/revoke`} class="inline"><Hidden c={c} /><button class="link small danger">{t("profile.revoke")}</button></form>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <form method="post" action="/settings/tokens" class="row-form">
-                <Hidden c={c} />
-                <input name="name" required maxlength={60} placeholder={t("profile.token_name")} />
-                {scopes.map((s) => <label class="small"><input type="checkbox" name="scope" value={s} checked={s !== "forum.moderate"} /> {s}</label>)}
-                <button class="button ghost small">{t("profile.token_create")}</button>
-              </form>
-            </>
-          )}
-        </section>
-      </div>
+          <SettingsSection title={t("profile.subscriptions")} desc={t("profile.subscriptions_desc")}>
+            {subs.length === 0 ? <Empty icon="bell">{t("profile.no_subscriptions")}</Empty> : (
+              <div class="card list-card">
+                {subs.map((s) => (
+                  <div class="list-row">
+                    <a href={topicPath(s)} class="truncate grow">{s.subject}</a>
+                    <form method="post" action={`/topic/${s.id}/subscribe`}><Hidden c={c} /><button class="btn btn-ghost btn-sm" name="on" value="0"><Icon name="bellOff" />{t("profile.stop")}</button></form>
+                  </div>
+                ))}
+              </div>
+            )}
+          </SettingsSection>
+
+          <SettingsSection title={t("profile.mcp")} desc={scopes.length ? t("profile.mcp_intro") : t("profile.mcp_none")}>
+            {scopes.length > 0 && (
+              <div class="card">
+                <div class="mcp-url">
+                  <code class="copy">{ctx.config.publicUrl}/mcp</code>
+                  <div class="chips">{scopes.map((s) => <span class="chip chip-accent">{s}</span>)}</div>
+                </div>
+                <h3>{t("profile.apps")}</h3>
+                {grants.length === 0 ? <p class="muted small">{t("profile.no_apps")}</p> : (
+                  <div class="list-card inset">
+                    {grants.map((g) => (
+                      <div class="list-row">
+                        <Icon name="sparkles" />
+                        <strong>{g.client_name}</strong>
+                        <span class="muted small grow">{g.scopes} · {g.last_used_at ? <>{t("profile.last_used", { date: "" })}<Time c={c} ts={g.last_used_at} /></> : t("profile.never_used")}</span>
+                        <form method="post" action={`/settings/grants/${encodeURIComponent(g.id)}/revoke`}><Hidden c={c} /><button class="btn btn-ghost btn-sm danger-text">{t("profile.revoke")}</button></form>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <h3>{t("profile.tokens")}</h3>
+                <p class="muted small">{t("profile.tokens_intro")}</p>
+                {extra.token && <Callout kind="ok">{t("profile.token_created")}<br /><code class="copy">{extra.token}</code></Callout>}
+                {tokens.length > 0 && (
+                  <div class="list-card inset">
+                    {tokens.map((k) => (
+                      <div class="list-row">
+                        <Icon name="code" />
+                        <strong>{k.name}</strong>
+                        <span class="muted small grow">{k.scopes} · {k.last_used_at ? <>{t("profile.last_used", { date: "" })}<Time c={c} ts={k.last_used_at} /></> : t("profile.never_used")}</span>
+                        <form method="post" action={`/settings/tokens/${k.id}/revoke`}><Hidden c={c} /><button class="btn btn-ghost btn-sm danger-text">{t("profile.revoke")}</button></form>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <form method="post" action="/settings/tokens" class="token-form">
+                  <Hidden c={c} />
+                  <input class="input" name="name" required maxlength={60} placeholder={t("profile.token_name")} />
+                  <div class="chips">{scopes.map((s) => <label class="check-inline"><input type="checkbox" name="scope" value={s} checked={s !== "forum.moderate"} /> {s}</label>)}</div>
+                  <button class="btn btn-secondary">{t("profile.token_create")}</button>
+                </form>
+              </div>
+            )}
+          </SettingsSection>
+        </div>
+      </>
     ), { status, noindex: true });
   };
 

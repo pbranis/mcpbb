@@ -11,16 +11,34 @@ import { applySpamDecisions } from "../../lib/spam.js";
 import { clampInt } from "../../lib/util.js";
 import type { AppEnv, C } from "../env.js";
 import { Hidden, Pager, Time } from "../layout.js";
+import { Avatar, Icon } from "../icons.js";
+import { SettingsSection } from "../components.js";
+
+const LANG_NAMES: Record<string, string> = { en: "English", cs: "Čeština" };
+import type { Child } from "hono/jsx";
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
-function Tabs({ c, on }: { c: C; on: string }) {
+function AdminShell({ c, on, children, title }: { c: C; on: string; children: Child; title?: Child }) {
   const t = c.var.t;
-  const tabs: [string, string][] = [["/admin", "admin.settings"], ["/admin/forums", "admin.forums"], ["/admin/users", "admin.users"], ["/admin/spam", "admin.spam"], ["/admin/audit", "admin.audit"]];
+  const admin = isAdmin(c.var.user);
+  const items: [string, string, string][] = admin
+    ? [["/admin", "admin.settings", "settings"], ["/admin/forums", "admin.forums", "grid"], ["/admin/users", "admin.users", "users"], ["/admin/spam", "admin.spam", "shield"], ["/admin/audit", "admin.audit", "clock"]]
+    : [["/admin/users", "admin.users", "users"]];
   return (
-    <nav class="tabs">
-      {tabs.map(([href, key]) => <a href={href} class={on === href ? "on" : ""}>{t(key)}</a>)}
-    </nav>
+    <div class="admin">
+      <aside class="admin-nav">
+        <div class="admin-nav-title">{t("admin.title")}</div>
+        <nav>
+          {items.map(([href, key, icon]) => <a href={href} class={on === href ? "on" : undefined}><Icon name={icon} />{t(key)}</a>)}
+          <a href="/moderation"><Icon name="inbox" />{t("nav.moderation")}</a>
+        </nav>
+      </aside>
+      <div class="admin-main">
+        {title !== undefined ? title : <h1 class="admin-h1">{t(items.find(([h]) => h === on)?.[1] ?? "admin.title")}</h1>}
+        {children}
+      </div>
+    </div>
   );
 }
 
@@ -44,25 +62,31 @@ export function adminRoutes(ctx: Ctx) {
     const t = c.var.t;
     const s = ctx.settings.all();
     return c.var.render(t("admin.title"), (
-      <>
-        <h1>{t("admin.title")}</h1>
-        <Tabs c={c} on="/admin" />
-        <form method="post" action="/admin" class="card">
+      <AdminShell c={c} on="/admin">
+        <form method="post" action="/admin" class="settings">
           <Hidden c={c} />
-          <label class="field"><span>{t("admin.board_title")}</span><input name="board.title" value={s["board.title"]} required /></label>
-          <label class="field"><span>{t("admin.board_description")}</span><input name="board.description" value={s["board.description"]} /></label>
-          <label class="field"><span>{t("admin.locale")}</span>
-            <select name="board.locale">{SUPPORTED_LOCALES.map((l) => <option value={l} selected={s["board.locale"] === l}>{l}</option>)}</select>
-          </label>
-          <label class="field"><span>{t("admin.announcement")}</span><textarea name="board.announcement" rows={3}>{s["board.announcement"]}</textarea></label>
-          <label class="field"><span>{t("admin.footer_note")}</span><textarea name="board.footer_note" rows={2}>{s["board.footer_note"]}</textarea></label>
-          <label class="check"><input type="checkbox" name="registration.open" value="1" checked={s["registration.open"] === "1"} /> {t("admin.registration_open")}</label>
-          <label class="check"><input type="checkbox" name="moderation.premoderate_posts" value="1" checked={s["moderation.premoderate_posts"] !== "0"} /> {t("admin.premoderate")}</label>
-          <label class="field"><span>{t("admin.notify_emails")}</span><input name="moderation.notify" value={s["moderation.notify"]} /></label>
-          <label class="field"><span>{t("admin.edit_window")}</span><input name="posts.edit_window_minutes" type="number" min={0} value={s["posts.edit_window_minutes"]} /></label>
-          <div class="actions"><button class="button">{t("admin.save")}</button></div>
+          <SettingsSection title={t("admin.section_board")} desc={t("admin.section_board_desc")}>
+            <div class="card">
+              <label class="field"><span class="label">{t("admin.board_title")}</span><input class="input" name="board.title" value={s["board.title"]} required /></label>
+              <label class="field"><span class="label">{t("admin.board_description")}</span><input class="input" name="board.description" value={s["board.description"]} /></label>
+              <label class="field"><span class="label">{t("admin.locale")}</span>
+                <select name="board.locale">{SUPPORTED_LOCALES.map((l) => <option value={l} selected={s["board.locale"] === l}>{LANG_NAMES[l] ?? l}</option>)}</select>
+              </label>
+              <label class="field"><span class="label">{t("admin.announcement")}</span><textarea name="board.announcement" rows={2}>{s["board.announcement"]}</textarea></label>
+              <label class="field"><span class="label">{t("admin.footer_note")}</span><textarea name="board.footer_note" rows={2}>{s["board.footer_note"]}</textarea></label>
+            </div>
+          </SettingsSection>
+          <SettingsSection title={t("admin.section_members")} desc={t("admin.section_members_desc")}>
+            <div class="card">
+              <label class="check"><input type="checkbox" name="registration.open" value="1" checked={s["registration.open"] === "1"} /> {t("admin.registration_open")}</label>
+              <label class="check"><input type="checkbox" name="moderation.premoderate_posts" value="1" checked={s["moderation.premoderate_posts"] !== "0"} /> {t("admin.premoderate")}</label>
+              <label class="field"><span class="label">{t("admin.notify_emails")}</span><input class="input" name="moderation.notify" value={s["moderation.notify"]} /></label>
+              <label class="field"><span class="label">{t("admin.edit_window")}</span><input class="input num" name="posts.edit_window_minutes" type="number" min={0} value={s["posts.edit_window_minutes"]} /></label>
+              <div class="card-foot"><button class="btn btn-primary">{t("admin.save")}</button></div>
+            </div>
+          </SettingsSection>
         </form>
-      </>
+      </AdminShell>
     ), { noindex: true });
   });
 
@@ -91,22 +115,20 @@ export function adminRoutes(ctx: Ctx) {
       </select>
     );
     return c.var.render(t("admin.forums"), (
-      <>
-        <h1>{t("admin.title")}</h1>
-        <Tabs c={c} on="/admin/forums" />
+      <AdminShell c={c} on="/admin/forums">
         <section class="card">
           <h2 class="card-title">{t("admin.category")}</h2>
           {cats.map((k) => (
             <form method="post" action="/admin/categories" class="row-form">
               <Hidden c={c} /><input type="hidden" name="id" value={String(k.id)} />
               <input name="name" value={k.name} required /> <input name="position" type="number" value={String(k.position)} class="num" title={t("admin.position")} />
-              <button class="button ghost small">{t("admin.save")}</button>
+              <button class="btn btn-secondary btn-sm">{t("admin.save")}</button>
             </form>
           ))}
           <form method="post" action="/admin/categories" class="row-form">
             <Hidden c={c} />
             <input name="name" placeholder={t("admin.new_category")} required /> <input name="position" type="number" value="0" class="num" />
-            <button class="button small">{t("admin.new_category")}</button>
+            <button class="btn btn-primary btn-sm">{t("admin.new_category")}</button>
           </form>
         </section>
         <section class="card">
@@ -120,11 +142,11 @@ export function adminRoutes(ctx: Ctx) {
               <input name="position" type="number" value={String(f?.position ?? 0)} class="num" title={t("admin.position")} />
               <input name="description" value={f?.description ?? ""} placeholder={t("admin.description")} class="grow" />
               <label class="small"><input type="checkbox" name="locked" value="1" checked={!!f?.locked} /> {t("admin.locked")}</label>
-              <button class={`button small${f ? " ghost" : ""}`}>{f ? t("admin.save") : t("admin.new_forum")}</button>
+              <button class={`btn btn-sm ${f ? "btn-secondary" : "btn-primary"}`}>{f ? t("admin.save") : t("admin.new_forum")}</button>
             </form>
           ))}
         </section>
-      </>
+      </AdminShell>
     ), { noindex: true });
   });
 
@@ -153,14 +175,12 @@ export function adminRoutes(ctx: Ctx) {
     const per = 50;
     const { total, rows } = listUsers(ctx, { q: q || undefined, role, status, limit: per, offset: (page - 1) * per });
     return c.var.render(t("admin.users"), (
-      <>
-        <h1>{t("admin.title")}</h1>
-        <Tabs c={c} on="/admin/users" />
+      <AdminShell c={c} on="/admin/users">
         <form method="get" class="row-form card">
           <input name="q" value={q} placeholder={t("admin.search_users")} />
           <select name="role"><option value="">{t("admin.role")}</option>{["admin", "moderator", "member"].map((r) => <option value={r} selected={r === role}>{t(`profile.role.${r}`)}</option>)}</select>
           <select name="status"><option value="">{t("admin.status")}</option>{["active", "pending", "banned", "deleted"].map((s) => <option value={s} selected={s === status}>{t(`admin.status.${s}`)}</option>)}</select>
-          <button class="button small">{t("search.button")}</button>
+          <button class="btn btn-primary btn-sm">{t("search.button")}</button>
         </form>
         <div class="table-wrap">
           <table class="grid">
@@ -182,7 +202,7 @@ export function adminRoutes(ctx: Ctx) {
           </table>
         </div>
         <Pager c={c} page={page} pages={Math.max(1, Math.ceil(total / per))} href={(p) => `/admin/users?${new URLSearchParams({ q, ...(role ? { role } : {}), ...(status ? { status } : {}), page: String(p) })}`} />
-      </>
+      </AdminShell>
     ), { noindex: true });
   });
 
@@ -194,8 +214,7 @@ export function adminRoutes(ctx: Ctx) {
     const scopes = new Set(u.mcp_scopes.split(" "));
     const audit = ctx.db.all<any>("SELECT * FROM audit_log WHERE user_id = ? ORDER BY id DESC LIMIT 30", u.id);
     return c.var.render(u.username, (
-      <>
-        <h1><a href={userPath(u)}>{u.username}</a></h1>
+      <AdminShell c={c} on="/admin/users" title={<div class="admin-user-head"><Avatar name={u.username} size={48} /><div><h1 class="admin-h1"><a href={userPath(u)}>{u.username}</a></h1></div></div>}>
         <p class="muted">#{u.id} · {u.email} {u.email_verified ? "✓" : ""} · <Time c={c} ts={u.created_at} relative={false} /> · {u.imported_from ? `import: ${u.imported_from}` : ""}</p>
         <form method="post" class="card">
           <Hidden c={c} />
@@ -217,12 +236,12 @@ export function adminRoutes(ctx: Ctx) {
             </fieldset>
           )}
           <label class="field"><span>{t("admin.note")}</span><textarea name="admin_note" rows={2}>{u.admin_note ?? ""}</textarea></label>
-          <div class="actions"><button class="button">{t("admin.save")}</button></div>
+          <div class="actions"><button class="btn btn-primary">{t("admin.save")}</button></div>
         </form>
         {u.status !== "banned" && u.id !== c.var.user!.id && (
           <form method="post" action={`/admin/users/${u.id}/purge`} class="card js-confirm" data-confirm={t("admin.ban_purge") + "?"}>
             <Hidden c={c} />
-            <button class="button danger">{t("admin.ban_purge")}</button>
+            <button class="btn btn-danger">{t("admin.ban_purge")}</button>
           </form>
         )}
         {audit.length > 0 && (
@@ -231,7 +250,7 @@ export function adminRoutes(ctx: Ctx) {
             <AuditTable c={c} rows={audit} />
           </section>
         )}
-      </>
+      </AdminShell>
     ), { noindex: true });
   });
 
@@ -268,15 +287,13 @@ export function adminRoutes(ctx: Ctx) {
     const before = clampInt(c.req.query("before"), 0, 1e12, 0) || undefined;
     const rows = listAudit(ctx, { via, before, limit: 100 }) as any[];
     return c.var.render(t("admin.audit"), (
-      <>
-        <h1>{t("admin.title")}</h1>
-        <Tabs c={c} on="/admin/audit" />
+      <AdminShell c={c} on="/admin/audit">
         <p class="small">
           <a href="/admin/audit">all</a> · <a href="/admin/audit?via=mcp">mcp</a> · <a href="/admin/audit?via=web">web</a> · <a href="/admin/audit?via=cli">cli</a>
         </p>
         <AuditTable c={c} rows={rows} />
         {rows.length === 100 && <p><a href={`/admin/audit?${new URLSearchParams({ ...(via ? { via } : {}), before: String(rows[rows.length - 1].id) })}`}>{t("page.next")} →</a></p>}
-      </>
+      </AdminShell>
     ), { noindex: true });
   });
 
@@ -298,9 +315,7 @@ export function adminRoutes(ctx: Ctx) {
       "SELECT SUM(decision IS NULL) AS open, SUM(decision = 'spam') AS spam, SUM(decision = 'ham') AS ham FROM spam_candidates",
     )!;
     return c.var.render(t("admin.spam"), (
-      <>
-        <h1>{t("admin.title")}</h1>
-        <Tabs c={c} on="/admin/spam" />
+      <AdminShell c={c} on="/admin/spam">
         <p>{t("spam.intro")}</p>
         <p class="small">
           <a href="/admin/spam" class={all ? "" : "on"}>{t("spam.filter_open")} ({counts.open ?? 0})</a> ·{" "}
@@ -316,7 +331,7 @@ export function adminRoutes(ctx: Ctx) {
                   <td><strong>{r.score}</strong></td>
                   <td class="spam-what">
                     {r.kind === "user" ? (
-                      <><a href={`/admin/users/${r.target_id}`}>{r.username ?? `#${r.target_id}`}</a> <span class="muted small">{r.email} · {r.num_posts} posts</span></>
+                      <><a href={`/admin/users/${r.target_id}`}>{r.username ?? `#${r.target_id}`}</a> <span class="muted small">{r.email} · {t("profile.posts", { n: r.num_posts })}</span></>
                     ) : (
                       <>
                         <a href={postPath(r.target_id)}>{r.subject ?? `#${r.target_id}`}</a> <span class="muted small">— {r.author_name}</span>
@@ -329,8 +344,8 @@ export function adminRoutes(ctx: Ctx) {
                     <form method="post" action="/admin/spam/decide" class="inline">
                       <Hidden c={c} />
                       <input type="hidden" name="kind" value={r.kind} /><input type="hidden" name="id" value={String(r.target_id)} />
-                      <button class={`button small${r.decision === "spam" ? "" : " ghost"} danger`} name="decision" value="spam">{t("spam.mark_spam")}</button>
-                      <button class={`button small${r.decision === "ham" ? "" : " ghost"}`} name="decision" value="ham">{t("spam.mark_ham")}</button>
+                      <button class={`btn btn-sm ${r.decision === "spam" ? "btn-danger" : "btn-secondary danger-text"}`} name="decision" value="spam">{t("spam.mark_spam")}</button>
+                      <button class={`btn btn-sm ${r.decision === "ham" ? "btn-primary" : "btn-secondary"}`} name="decision" value="ham">{t("spam.mark_ham")}</button>
                     </form>
                   </td>
                 </tr>
@@ -341,10 +356,10 @@ export function adminRoutes(ctx: Ctx) {
         {(counts.spam ?? 0) > 0 && (
           <form method="post" action="/admin/spam/apply" class="card js-confirm" data-confirm={t("spam.apply") + "?"}>
             <Hidden c={c} />
-            <button class="button danger">{t("spam.apply")} ({counts.spam})</button>
+            <button class="btn btn-danger">{t("spam.apply")} ({counts.spam})</button>
           </form>
         )}
-      </>
+      </AdminShell>
     ), { noindex: true });
   });
 

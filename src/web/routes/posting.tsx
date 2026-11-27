@@ -10,7 +10,8 @@ import { renderMarkdown } from "../../lib/markdown.js";
 import { limiter } from "../../lib/ratelimit.js";
 import { quoteMarkdown } from "../../lib/text.js";
 import type { AppEnv, C } from "../env.js";
-import { Crumbs, Editor } from "../components.js";
+import { Crumbs, Editor, PageHead } from "../components.js";
+import { excerpt } from "../../lib/markdown.js";
 import { Hidden } from "../layout.js";
 import { checkFormStamp } from "../security.js";
 
@@ -56,8 +57,10 @@ export function postingRoutes(ctx: Ctx) {
     return c.var.render(t("forum.new_topic"), (
       <>
         <Crumbs items={[{ href: "/", label: t("nav.index") }, { href: forumPath(forum), label: forum.name }, { label: t("forum.new_topic") }]} />
-        <h1>{t("editor.new_topic_in", { forum: forum.name })}</h1>
+        <div class="compose">
+        <PageHead title={t("forum.new_topic")} eyebrow={forum.name} sub={t("editor.new_topic_sub")} />
         <Editor ctx={ctx} c={c} action={`/forum/${forum.id}/new`} submit={t("editor.submit_topic")} showSubject subject={v.subject} body={v.body} error={v.error} cancel={forumPath(forum)} />
+        </div>
       </>
     ), { status, noindex: true });
   };
@@ -95,8 +98,10 @@ export function postingRoutes(ctx: Ctx) {
     return c.var.render(`${t("topic.reply")}: ${topic.subject}`, (
       <>
         <Crumbs items={[{ href: "/", label: t("nav.index") }, { href: forumPath(forum), label: forum.name }, { href: topicPath(topic), label: topic.subject }, { label: t("topic.reply") }]} />
-        <h1>{t("topic.reply")}: {topic.subject}</h1>
-        <Editor ctx={ctx} c={c} action={`/topic/${topic.id}/reply`} submit={t("editor.submit")} body={v.body} error={v.error} cancel={topicPath(topic)} />
+        <div class="compose">
+          <PageHead title={t("topic.reply")} eyebrow={topic.subject} />
+          <Editor ctx={ctx} c={c} action={`/topic/${topic.id}/reply`} submit={t("editor.submit")} body={v.body} error={v.error} cancel={topicPath(topic)} />
+        </div>
       </>
     ), { status, noindex: true });
   };
@@ -140,10 +145,12 @@ export function postingRoutes(ctx: Ctx) {
     return c.var.render(t("editor.edit_post"), (
       <>
         <Crumbs items={[{ href: "/", label: t("nav.index") }, { href: topicPath(topic), label: topic.subject }, { label: t("editor.edit_post") }]} />
-        <h1>{t("editor.edit_post")}</h1>
+        <div class="compose">
+        <PageHead title={t("editor.edit_post")} eyebrow={topic.subject} />
         <Editor ctx={ctx} c={c} action={`/post/${post.id}/edit`} submit={t("editor.save")} showSubject={isFirst}
           subject={v.subject ?? topic.subject} body={v.body ?? post.body} error={v.error} cancel={postPath(post.id)}
           attachments={attachmentsFor(ctx, [post.id]).get(post.id) ?? []} />
+        </div>
       </>
     ), { status, noindex: true });
   };
@@ -224,13 +231,15 @@ export function postingRoutes(ctx: Ctx) {
     const post = getPost(ctx, c.var.user, Number(c.req.param("id")));
     return c.var.render(t("topic.report"), (
       <>
-        <h1>{t("topic.report")}</h1>
-        <blockquote class="md card">{post.body.slice(0, 600)}</blockquote>
-        <form method="post" class="card">
-          <Hidden c={c} />
-          <label class="field"><span>{t("topic.report_reason")}</span><textarea name="reason" rows={4} required maxlength={1000}></textarea></label>
-          <div class="actions"><button class="button">{t("topic.report")}</button> <a class="button ghost" href={postPath(post.id)}>{t("editor.cancel")}</a></div>
-        </form>
+        <div class="compose narrow-compose">
+          <PageHead title={t("topic.report")} sub={t("topic.report_sub")} />
+          <blockquote class="quote-card"><strong>{post.author_name}</strong><span>{excerpt(post.body, 400)}</span></blockquote>
+          <form method="post" class="card">
+            <Hidden c={c} />
+            <label class="field"><span class="label">{t("topic.report_reason")}</span><textarea name="reason" rows={4} required maxlength={1000}></textarea></label>
+            <div class="actions actions-end"><a class="btn btn-ghost" href={postPath(post.id)}>{t("editor.cancel")}</a><button class="btn btn-primary">{t("topic.report")}</button></div>
+          </form>
+        </div>
       </>
     ), { noindex: true });
   });

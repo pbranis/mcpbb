@@ -3,7 +3,8 @@ import { approvePost, getPost, listReports, moderationQueue, rejectPost, resolve
 import { ForumError, isMod, type Ctx } from "../../forum/types.js";
 import { postPath, topicPath } from "../../forum/urls.js";
 import type { AppEnv } from "../env.js";
-import { Html } from "../components.js";
+import { Empty, Html, PageHead } from "../components.js";
+import { Avatar, Icon } from "../icons.js";
 import { Badges, Hidden, Time, UserLink } from "../layout.js";
 
 export function moderationRoutes(ctx: Ctx) {
@@ -24,46 +25,55 @@ export function moderationRoutes(ctx: Ctx) {
     const reports = listReports(ctx, c.var.user, true) as any[];
     return c.var.render(t("mod.title"), (
       <>
-        <h1>{t("mod.title")}</h1>
-        <section class="card">
-          <h2 class="card-title">{t("mod.queue")} ({queue.length})</h2>
-          {queue.length === 0 && <p class="empty">{t("mod.queue_empty")}</p>}
-          {queue.map((p) => (
-            <article class="post pending" id={`p${p.id}`}>
-              <aside class="post-author">
-                <UserLink id={p.user_id} name={p.author_name} />
-                <div class="badges"><Badges c={c} role={p.author_role} staff={p.author_staff} /></div>
-                <div class="muted small"><Time c={c} ts={p.author_since} /></div>
-              </aside>
-              <div class="post-body">
-                <header class="post-meta">
-                  {p.is_first ? <strong>{t("mod.new_topic")}</strong> : <span>{t("mod.reply_in")}</span>}{" "}
-                  <a href={topicPath({ id: p.topic_id, slug: p.topic_slug })}>{p.subject}</a> · <Time c={c} ts={p.created_at} />
-                  {p.ip && <span class="muted small"> · {p.ip}</span>}
+        <PageHead title={t("mod.title")} sub={t("mod.sub")} />
+        <section class="section">
+          <div class="section-head"><h2 class="section-title">{t("mod.queue")} <span class="count-pill">{queue.length}</span></h2></div>
+          {queue.length === 0 && <Empty icon="checkCircle">{t("mod.queue_empty")}</Empty>}
+          <div class="mod-list">
+            {queue.map((p) => (
+              <article class="mod-item" id={`p${p.id}`}>
+                <header class="mod-item-head">
+                  <Avatar name={p.author_name} size={36} />
+                  <div class="grow">
+                    <div class="post-who"><UserLink id={p.user_id} name={p.author_name} /><Badges c={c} role={p.author_role} staff={p.author_staff} /><span class="muted small">{t("mod.member_since")} <Time c={c} ts={p.author_since} /></span></div>
+                    <div class="muted small">
+                      {p.is_first ? <span class="chip chip-accent">{t("mod.new_topic")}</span> : <span>{t("mod.reply_in")}</span>}{" "}
+                      <a href={topicPath({ id: p.topic_id, slug: p.topic_slug })}>{p.subject}</a> · <Time c={c} ts={p.created_at} />
+                      {p.ip && <> · {p.ip}</>}
+                    </div>
+                  </div>
                 </header>
-                <div class="md"><Html html={p.html} /></div>
-                <footer class="post-actions">
-                  <form method="post" action={`/moderation/post/${p.id}/approve`} class="inline"><Hidden c={c} /><button class="button small">{t("post.approve")}</button></form>
-                  <form method="post" action={`/moderation/post/${p.id}/reject`} class="inline"><Hidden c={c} /><button class="button ghost small">{t("post.reject")}</button></form>
-                  <form method="post" action={`/moderation/post/${p.id}/spam`} class="inline"><Hidden c={c} /><button class="button ghost small danger">{t("post.spam")}</button></form>
+                <div class="prose"><Html html={p.html} /></div>
+                <footer class="mod-actions">
+                  <form method="post" action={`/moderation/post/${p.id}/approve`}><Hidden c={c} /><button class="btn btn-primary btn-sm"><Icon name="check" />{t("post.approve")}</button></form>
+                  <form method="post" action={`/moderation/post/${p.id}/reject`}><Hidden c={c} /><button class="btn btn-secondary btn-sm">{t("post.reject")}</button></form>
+                  <form method="post" action={`/moderation/post/${p.id}/spam`}><Hidden c={c} /><button class="btn btn-secondary btn-sm danger-text"><Icon name="x" />{t("post.spam")}</button></form>
                 </footer>
-              </div>
-            </article>
-          ))}
-        </section>
-        <section class="card">
-          <h2 class="card-title">{t("mod.reports")} ({reports.length})</h2>
-          {reports.length === 0 && <p class="empty">{t("mod.reports_empty")}</p>}
-          <ul class="plain">
-            {reports.map((r) => (
-              <li class="report">
-                <a href={postPath(r.post_id)}>{r.subject}</a> — {r.author_name}
-                {r.post_status !== "visible" && <span class="tag">{r.post_status}</span>}
-                <p class="muted small">{t("mod.reported_by", { name: r.reporter ?? "?", reason: r.reason })} · <Time c={c} ts={r.created_at} /></p>
-                <form method="post" action={`/moderation/report/${r.id}/resolve`} class="inline"><Hidden c={c} /><button class="link small">{t("mod.resolve")}</button></form>
-              </li>
+              </article>
             ))}
-          </ul>
+          </div>
+        </section>
+        <section class="section">
+          <div class="section-head"><h2 class="section-title">{t("mod.reports")} <span class="count-pill">{reports.length}</span></h2></div>
+          {reports.length === 0 && <Empty icon="flag">{t("mod.reports_empty")}</Empty>}
+          <div class="mod-list">
+            {reports.map((r) => (
+              <article class="mod-item">
+                <header class="mod-item-head">
+                  <span class="mod-flag"><Icon name="flag" /></span>
+                  <div class="grow">
+                    <a href={postPath(r.post_id)} class="mod-title">{r.subject}</a>
+                    <div class="muted small">{t("mod.post_by", { name: r.author_name })} {r.post_status !== "visible" && <span class="chip">{r.post_status}</span>}</div>
+                  </div>
+                </header>
+                <blockquote class="quote-card"><strong>{r.reporter ?? "?"} · <Time c={c} ts={r.created_at} /></strong><span>{r.reason}</span></blockquote>
+                <footer class="mod-actions">
+                  <a class="btn btn-secondary btn-sm" href={postPath(r.post_id)}>{t("mod.open_post")}<Icon name="arrowRight" /></a>
+                  <form method="post" action={`/moderation/report/${r.id}/resolve`}><Hidden c={c} /><button class="btn btn-ghost btn-sm">{t("mod.resolve")}</button></form>
+                </footer>
+              </article>
+            ))}
+          </div>
         </section>
       </>
     ), { noindex: true });
