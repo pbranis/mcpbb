@@ -267,7 +267,7 @@ async function authorize(ctx: Ctx, c: C): Promise<Response> {
   }
 
   const page = async (body: any, status = 200) => {
-    const res = await c.var.render(t("oauth.title"), body, { status, noindex: true });
+    const res = await c.var.render(t("oauth.title"), body, { status, noindex: true, layout: "plain" });
     try {
       res.headers.set("cache-control", "no-store");
       res.headers.set("x-frame-options", "DENY");

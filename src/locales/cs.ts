@@ -367,4 +367,13 @@ export const cs: Partial<Record<keyof typeof en, string>> & Record<string, strin
   "admin.section_board_desc": "Název, popis a texty, které se ukazují na každé stránce.",
   "admin.section_members": "Členové a moderace",
   "admin.section_members_desc": "Kdo se může registrovat, čím procházejí příspěvky nových členů a komu se to ohlásí.",
+  "index.search_hint": "Hledejte v {n} dotazech a odpovědích…",
+  "index.latest": "Nejnovější:",
+  "index.see_all": "Zobrazit vše",
+  "index.at_a_glance": "V kostce",
+  "index.members_cap": "Členové",
+  "index.unanswered_n": "Dotazy bez odpovědi: {n}",
+  "index.most_helpful": "Nejvíc pomáhají",
+  "index.most_helpful_note": "Nejvíc odpovědí za posledních 12 měsíců",
+  "topic.your_reply": "Vaše odpověď",
 };

@@ -3,15 +3,17 @@
   const csrf = document.querySelector('meta[name="csrf-token"]')?.content ?? "";
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
-  // ---- mobile menu
-  const toggle = document.querySelector(".menu-toggle");
-  const panel = document.getElementById("mobile-panel");
-  toggle?.addEventListener("click", () => {
-    const open = panel.hidden;
-    panel.hidden = !open;
-    toggle.setAttribute("aria-expanded", String(open));
-    if (open) panel.querySelector("input")?.focus();
+  // ---- sidebar drawer on small screens
+  const navToggle = document.querySelector(".nav-toggle");
+  const setNav = (open) => {
+    document.body.classList.toggle("nav-open", open);
+    navToggle?.setAttribute("aria-expanded", String(open));
+  };
+  navToggle?.addEventListener("click", (e) => { e.stopPropagation(); setNav(!document.body.classList.contains("nav-open")); });
+  document.addEventListener("click", (e) => {
+    if (document.body.classList.contains("nav-open") && !e.target.closest(".sidebar")) setNav(false);
   });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") setNav(false); });
 
   // ---- user menu: close on outside click and Escape
   const menus = $$("details.user-menu");
@@ -27,7 +29,7 @@
     if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
     const tag = document.activeElement?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable) return;
-    const box = document.querySelector(".site-header .header-search input");
+    const box = document.querySelector(".topbar .search input");
     if (box && box.offsetParent !== null) { e.preventDefault(); box.focus(); box.select(); }
   });
 

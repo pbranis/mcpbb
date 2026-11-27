@@ -87,7 +87,7 @@ export function adminRoutes(ctx: Ctx) {
           </SettingsSection>
         </form>
       </AdminShell>
-    ), { noindex: true });
+    ), { noindex: true, layout: "plain" });
   });
 
   app.post("/admin", async (c) => {
@@ -147,7 +147,7 @@ export function adminRoutes(ctx: Ctx) {
           ))}
         </section>
       </AdminShell>
-    ), { noindex: true });
+    ), { noindex: true, layout: "plain" });
   });
 
   app.post("/admin/categories", async (c) => {
@@ -203,7 +203,7 @@ export function adminRoutes(ctx: Ctx) {
         </div>
         <Pager c={c} page={page} pages={Math.max(1, Math.ceil(total / per))} href={(p) => `/admin/users?${new URLSearchParams({ q, ...(role ? { role } : {}), ...(status ? { status } : {}), page: String(p) })}`} />
       </AdminShell>
-    ), { noindex: true });
+    ), { noindex: true, layout: "plain" });
   });
 
   app.get("/admin/users/:id", (c) => {
@@ -251,7 +251,7 @@ export function adminRoutes(ctx: Ctx) {
           </section>
         )}
       </AdminShell>
-    ), { noindex: true });
+    ), { noindex: true, layout: "plain" });
   });
 
   app.post("/admin/users/:id", async (c) => {
@@ -294,7 +294,7 @@ export function adminRoutes(ctx: Ctx) {
         <AuditTable c={c} rows={rows} />
         {rows.length === 100 && <p><a href={`/admin/audit?${new URLSearchParams({ ...(via ? { via } : {}), before: String(rows[rows.length - 1].id) })}`}>{t("page.next")} →</a></p>}
       </AdminShell>
-    ), { noindex: true });
+    ), { noindex: true, layout: "plain" });
   });
 
   // ------------------------------------------------------------------ spam review
@@ -360,7 +360,7 @@ export function adminRoutes(ctx: Ctx) {
           </form>
         )}
       </AdminShell>
-    ), { noindex: true });
+    ), { noindex: true, layout: "plain" });
   });
 
   app.post("/admin/spam/decide", async (c) => {

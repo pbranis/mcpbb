@@ -76,7 +76,7 @@ export function authRoutes(ctx: Ctx) {
         </form>
         <p class="auth-note"><Icon name="info" size={14} />{t("auth.legacy_note")}</p>
       </AuthCard>
-    ), { status, noindex: true });
+    ), { status, noindex: true, layout: "plain" });
   };
 
   app.get("/login", (c) => (c.var.user ? c.redirect(safeNext(c.req.query("next"))) : loginPage(c)));
@@ -120,10 +120,10 @@ export function authRoutes(ctx: Ctx) {
     const t = c.var.t;
     const setup = v.setup ?? c.req.query("setup") ?? "";
     if (noUsers() && !safeEqual(setup, setupToken)) {
-      return c.var.render(t("auth.register_title"), <AuthCard title={t("auth.register_title")}><Callout kind="info">{t("auth.setup_needed")}</Callout></AuthCard>, { status: 403, noindex: true });
+      return c.var.render(t("auth.register_title"), <AuthCard title={t("auth.register_title")}><Callout kind="info">{t("auth.setup_needed")}</Callout></AuthCard>, { status: 403, noindex: true, layout: "plain" });
     }
     if (!ctx.settings.bool("registration.open") && !noUsers()) {
-      return c.var.render(t("auth.register_title"), <AuthCard title={t("auth.register_title")}><Callout kind="info">{t("auth.registration_closed")}</Callout></AuthCard>, { status: 403, noindex: true });
+      return c.var.render(t("auth.register_title"), <AuthCard title={t("auth.register_title")}><Callout kind="info">{t("auth.registration_closed")}</Callout></AuthCard>, { status: 403, noindex: true, layout: "plain" });
     }
     return c.var.render(t("auth.register_title"), (
       <AuthCard
@@ -147,7 +147,7 @@ export function authRoutes(ctx: Ctx) {
           <button class="btn btn-primary btn-block btn-lg">{t("auth.register")}</button>
         </form>
       </AuthCard>
-    ), { status, noindex: true });
+    ), { status, noindex: true, layout: "plain" });
   };
 
   app.get("/register", (c) => (c.var.user ? c.redirect("/") : registerPage(c)));
@@ -180,7 +180,7 @@ export function authRoutes(ctx: Ctx) {
       sendVerification(ctx, user);
       return c.var.render(c.var.t("auth.register_title"), (
         <AuthCard title={c.var.t("auth.check_inbox")}><div class="auth-icon"><Icon name="checkCircle" size={28} /></div><p class="auth-text">{c.var.t("auth.verify_sent", { email })}</p></AuthCard>
-      ), { noindex: true });
+      ), { noindex: true, layout: "plain" });
     } catch (e) {
       if (e instanceof ForumError) return fail(e.message, e.status);
       throw e;
@@ -225,7 +225,7 @@ export function authRoutes(ctx: Ctx) {
             <button class="btn btn-primary btn-block btn-lg">{t("auth.set_password")}</button>
           </form>
         </AuthCard>
-      ), { noindex: true });
+      ), { noindex: true, layout: "plain" });
     }
     return c.var.render(t("auth.reset_title"), (
       <AuthCard title={t("auth.reset_title")} sub={t("auth.reset_intro")} foot={<a href="/login">← {t("nav.login")}</a>}>
@@ -235,7 +235,7 @@ export function authRoutes(ctx: Ctx) {
           <button class="btn btn-primary btn-block btn-lg">{t("auth.reset_send")}</button>
         </form>
       </AuthCard>
-    ), { noindex: true });
+    ), { noindex: true, layout: "plain" });
   });
 
   app.post("/reset", async (c) => {
@@ -294,7 +294,7 @@ export function authRoutes(ctx: Ctx) {
     const pending = unseal(ctx.config.secret, getCookie(c, OIDC_COOKIE) ?? "");
     deleteCookie(c, OIDC_COOKIE, { path: "/auth" });
     const fail = (detail: string) =>
-      c.var.render(t("auth.login_title"), <AuthCard title={t("auth.login_title")} foot={<a href="/login">← {t("nav.login")}</a>}><Callout kind="bad">{t("err.provider", { provider: p.label, detail })}</Callout></AuthCard>, { status: 400, noindex: true });
+      c.var.render(t("auth.login_title"), <AuthCard title={t("auth.login_title")} foot={<a href="/login">← {t("nav.login")}</a>}><Callout kind="bad">{t("err.provider", { provider: p.label, detail })}</Callout></AuthCard>, { status: 400, noindex: true, layout: "plain" });
     if (!pending || pending.p !== p.id) return fail("state");
     let id;
     try {

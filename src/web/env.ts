@@ -9,7 +9,7 @@ export type AppEnv = {
     csrf: string;
     t: T;
     locale: string;
-    render: (title: string, body: Child, opts?: { status?: number; noindex?: boolean }) => Response | Promise<Response>;
+    render: (title: string, body: Child, opts?: { status?: number; noindex?: boolean; layout?: "app" | "plain" }) => Response | Promise<Response>;
     ip: string;
   };
 };

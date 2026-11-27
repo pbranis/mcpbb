@@ -362,4 +362,13 @@ export const en = {
   "admin.section_board_desc": "Name, description and texts shown on every page.",
   "admin.section_members": "Members and moderation",
   "admin.section_members_desc": "Who can join, what new members' posts go through and who gets told about it.",
+  "index.search_hint": "Search {n} questions and answers…",
+  "index.latest": "Latest:",
+  "index.see_all": "See all",
+  "index.at_a_glance": "At a glance",
+  "index.members_cap": "Members",
+  "index.unanswered_n": "{n} questions without a reply",
+  "index.most_helpful": "Most helpful",
+  "index.most_helpful_note": "Most replies in the last 12 months",
+  "topic.your_reply": "Your reply",
 } as const;

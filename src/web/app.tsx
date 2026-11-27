@@ -49,8 +49,8 @@ export function createApp(ctx: Ctx): Hono<AppEnv> {
     c.set("locale", locale);
     c.set("t", translator(locale));
     c.set("csrf", machine ? "" : csrfToken(ctx, c, session));
-    c.set("render", (title: string, body: Child, opts?: { status?: number; noindex?: boolean }) =>
-      c.html(<Layout ctx={ctx} c={c} title={title} noindex={opts?.noindex}>{body}</Layout>, (opts?.status ?? 200) as any),
+    c.set("render", (title: string, body: Child, opts?: { status?: number; noindex?: boolean; layout?: "app" | "plain" }) =>
+      c.html(<Layout ctx={ctx} c={c} title={title} noindex={opts?.noindex} layout={opts?.layout}>{body}</Layout>, (opts?.status ?? 200) as any),
     );
 
     if (c.req.method === "POST" && !machine) {

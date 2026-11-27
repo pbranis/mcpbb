@@ -7,7 +7,7 @@ import { renderMarkdown } from "../lib/markdown.js";
 import { isAdmin, isMod, type Ctx, type User } from "../forum/types.js";
 import { userPath } from "../forum/urls.js";
 import type { C } from "./env.js";
-import { Avatar, Icon } from "./icons.js";
+import { Avatar, hueOf, Icon } from "./icons.js";
 
 // ---------------------------------------------------------------------------
 // Theme files (optional, from MCPBB_THEME_DIR):
@@ -33,7 +33,7 @@ export function themeFile(ctx: Ctx, name: string): string | null {
 
 const ASSET_VERSION = Date.now().toString(36);
 
-export function Layout(props: { ctx: Ctx; c: C; title: string; children: Child; noindex?: boolean }) {
+export function Layout(props: { ctx: Ctx; c: C; title: string; children: Child; noindex?: boolean; layout?: "app" | "plain" }) {
   const { ctx, c } = props;
   const t = c.var.t;
   const user = c.var.user;
@@ -54,18 +54,15 @@ export function Layout(props: { ctx: Ctx; c: C; title: string; children: Child; 
   const url = new URL(c.req.url);
   const path = url.pathname;
   const here = path === "/login" || path === "/register" ? "/" : path + url.search;
-  const on = (p: string) => (p === "/" ? path === "/" || path.startsWith("/forum/") : path.startsWith(p)) ? "on" : undefined;
-  // the search page has its own big search box; the header one stays empty there
-  const q = "";
-
-  const Nav = () => (
-    <>
-      <a href="/" class={on("/")}>{t("nav.home")}</a>
-      <a href="/recent" class={on("/recent")}>{t("nav.recent")}</a>
-      <a href="/unanswered" class={on("/unanswered")}>{t("nav.unanswered")}</a>
-      {extraNav && raw(extraNav)}
-    </>
-  );
+  const app = props.layout !== "plain";
+  const forums = app ? ctx.db.all<{ id: number; name: string; slug: string }>("SELECT id, name, slug FROM forums ORDER BY position, id") : [];
+  const currentForum = (() => {
+    const m = path.match(/^\/forum\/(\d+)/);
+    if (m) return Number(m[1]);
+    const tm = path.match(/^\/topic\/(\d+)/);
+    return tm ? ctx.db.value<number>("SELECT forum_id FROM topics WHERE id = ?", Number(tm[1])) ?? 0 : 0;
+  })();
+  const on = (p: string) => (p === "/" ? path === "/" : path.startsWith(p)) ? "on" : undefined;
 
   return (
     <html lang={c.var.locale}>
@@ -85,21 +82,25 @@ export function Layout(props: { ctx: Ctx; c: C; title: string; children: Child; 
         {head && raw(head)}
         <script src={`/static/app.js?v=${ASSET_VERSION}`} defer></script>
       </head>
-      <body>
+      <body class={app ? "with-sidebar" : "plain"}>
         <a class="skip" href="#main">{t("skip")}</a>
         {header && raw(header)}
-        <header class="site-header">
-          <div class="wrap header-inner">
+        <header class="topbar">
+          <div class="topbar-inner">
+            {app && (
+              <button class="icon-btn nav-toggle" type="button" aria-expanded="false" aria-controls="sidebar" aria-label={t("nav.menu")}>
+                <Icon name="menu" size={20} />
+              </button>
+            )}
             <a class="brand" href="/" aria-label={board}>
               {brand ? raw(brand) : (<><span class="brand-mark" aria-hidden="true">{board.slice(0, 1)}</span><span class="brand-name">{board}</span></>)}
             </a>
-            <nav class="primary-nav" aria-label="Main"><Nav /></nav>
-            <form class="header-search" action="/search" method="get" role="search">
+            <form class="search" action="/search" method="get" role="search">
               <Icon name="search" />
-              <input type="search" name="q" value={q} placeholder={t("search.placeholder")} aria-label={t("search.placeholder")} />
+              <input type="search" name="q" placeholder={t("search.placeholder")} aria-label={t("search.placeholder")} />
               <kbd aria-hidden="true">/</kbd>
             </form>
-            <div class="header-actions">
+            <div class="topbar-actions">
               {isMod(user) && (
                 <a class="icon-btn" href="/moderation" title={t("nav.moderation")} aria-label={t("nav.moderation")}>
                   <Icon name="inbox" size={18} />
@@ -108,7 +109,7 @@ export function Layout(props: { ctx: Ctx; c: C; title: string; children: Child; 
               )}
               {user ? (
                 <details class="user-menu">
-                  <summary aria-label={user.username}><Avatar name={user.username} size={32} /></summary>
+                  <summary aria-label={user.username}><Avatar name={user.username} size={30} /></summary>
                   <div class="menu" role="menu">
                     <div class="menu-head">
                       <strong>{user.username}</strong>
@@ -130,44 +131,52 @@ export function Layout(props: { ctx: Ctx; c: C; title: string; children: Child; 
                   <a class="btn btn-primary" href="/register">{t("nav.register")}</a>
                 </>
               )}
-              <button class="icon-btn menu-toggle" type="button" aria-expanded="false" aria-controls="mobile-panel" aria-label={t("nav.menu")}>
-                <Icon name="menu" size={20} />
-              </button>
-            </div>
-          </div>
-          <div id="mobile-panel" class="mobile-panel" hidden>
-            <div class="wrap">
-              <form class="header-search" action="/search" method="get" role="search">
-                <Icon name="search" />
-                <input type="search" name="q" value={q} placeholder={t("search.placeholder")} aria-label={t("search.placeholder")} />
-              </form>
-              <nav class="mobile-nav" aria-label="Main">
-                <Nav />
-                {!user && <a href={`/login?next=${encodeURIComponent(here)}`}>{t("nav.login")}</a>}
-              </nav>
             </div>
           </div>
         </header>
         {announcement && (
-          <div class="announcement" role="note">
-            <div class="wrap announcement-inner">
-              <Icon name="sparkles" />
-              <div class="announcement-text">{raw(renderMarkdown(announcement))}</div>
-            </div>
-          </div>
+          <div class="announce" role="note"><div class="announce-inner">{raw(renderMarkdown(announcement))}</div></div>
         )}
-        <main id="main" class="wrap page">
-          <Notice c={c} />
-          {props.children}
-        </main>
-        <footer class="site-footer">
-          {footer && raw(footer)}
-          <div class="wrap footer-inner">
-            <div class="footer-note">{footerNote ? raw(renderMarkdown(footerNote)) : <p>{board}</p>}</div>
-            <nav class="footer-links">
-              <a href="/feed.xml"><Icon name="rss" />{t("footer.feed")}</a>
+        <div class={app ? "shell" : "shell shell-plain"}>
+          {app && (
+            <aside id="sidebar" class="sidebar">
+              <nav class="side-nav" aria-label="Main">
+                <a href="/" class={on("/")}><Icon name="grid" />{t("nav.home")}</a>
+                <a href="/recent" class={on("/recent")}><Icon name="clock" />{t("nav.recent")}</a>
+                <a href="/unanswered" class={on("/unanswered")}><Icon name="message" />{t("nav.unanswered")}</a>
+                <a href="/search" class={on("/search")}><Icon name="search" />{t("nav.search")}</a>
+                {isMod(user) && <a href="/moderation" class={on("/moderation")}><Icon name="inbox" />{t("nav.moderation")}{modCount > 0 && <span class="side-count">{modCount}</span>}</a>}
+                {isAdmin(user) && <a href="/admin" class={on("/admin")}><Icon name="shield" />{t("nav.admin")}</a>}
+              </nav>
+              {forums.length > 0 && (
+                <nav class="side-nav" aria-label={t("nav.index")}>
+                  <div class="side-title">{t("nav.index")}</div>
+                  {forums.map((f) => (
+                    <a href={`/forum/${f.id}/${f.slug}`} class={currentForum === f.id ? "on" : undefined}>
+                      <span class="cat-square" style={`--h:${hueOf(f.name)}`} aria-hidden="true"></span>{f.name}
+                    </a>
+                  ))}
+                </nav>
+              )}
+              {extraNav && (
+                <nav class="side-nav side-links" aria-label="Links">
+                  {raw(extraNav)}
+                </nav>
+              )}
+            </aside>
+          )}
+          <main id="main" class="content">
+            <Notice c={c} />
+            {props.children}
+          </main>
+        </div>
+        <footer class="footer">
+          <div class="footer-inner">
+            <div class="footer-left">{footer ? raw(footer) : footerNote ? raw(renderMarkdown(footerNote)) : <span>{board}</span>}</div>
+            <div class="footer-right">
+              <a href="/feed.xml"><Icon name="rss" size={14} />{t("footer.feed")}</a>
               <span>{raw(t("footer.powered", { link: '<a href="https://github.com/pbranis/mcpbb">mcpBB</a>' }))}</span>
-            </nav>
+            </div>
           </div>
         </footer>
       </body>
@@ -242,8 +251,8 @@ export function Badges({ c, role, staff }: { c: C; role?: string | null; staff?:
   const t = c.var.t;
   return (
     <>
-      {staff ? <span class="chip chip-accent"><Icon name="shield" size={12} />{t("topic.staff")}</span> : null}
-      {!staff && (role === "admin" || role === "moderator") ? <span class="chip">{t(`profile.role.${role}`)}</span> : null}
+      {staff ? <span class="badge badge-staff"><Icon name="shield" size={12} />{t("topic.staff")}</span> : null}
+      {!staff && (role === "admin" || role === "moderator") ? <span class="badge">{t(`profile.role.${role}`)}</span> : null}
     </>
   );
 }

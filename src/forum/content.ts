@@ -61,13 +61,13 @@ const visiblePost = (viewer: User | null, alias = "p") =>
       ? `(${alias}.status = 'visible' OR (${alias}.status = 'pending' AND ${alias}.user_id = ${Number(viewer.id)}))`
       : `${alias}.status = 'visible'`;
 
-export type TopicRow = Topic & { forum_name?: string; unread?: number };
+export type TopicRow = Topic & { forum_name?: string; unread?: number; first_body?: string | null };
 
 export function listTopics(ctx: Ctx, viewer: User | null, forumId: number, page: number, perPage: number) {
   const total = ctx.db.value<number>(`SELECT COUNT(*) FROM topics t WHERE t.forum_id = ? AND ${visibleTopic(viewer)}`, forumId) ?? 0;
   const topics = ctx.db.all<TopicRow>(
-    `SELECT t.*${viewer ? ", (r.last_post_id IS NULL OR r.last_post_id < t.last_post_id) AS unread" : ""}
-       FROM topics t
+    `SELECT t.*, f.name AS forum_name, SUBSTR(fp.body, 1, 400) AS first_body${viewer ? ", (r.last_post_id IS NULL OR r.last_post_id < t.last_post_id) AS unread" : ""}
+       FROM topics t JOIN forums f ON f.id = t.forum_id LEFT JOIN posts fp ON fp.id = t.first_post_id
        ${viewer ? `LEFT JOIN topic_reads r ON r.topic_id = t.id AND r.user_id = ${Number(viewer.id)}` : ""}
       WHERE t.forum_id = ? AND ${visibleTopic(viewer)}
       ORDER BY t.sticky DESC, t.last_post_at DESC
@@ -86,7 +86,9 @@ export function recentTopics(ctx: Ctx, viewer: User | null, opts: { limit?: numb
   const w = where.join(" AND ");
   const total = ctx.db.value<number>(`SELECT COUNT(*) FROM topics t WHERE ${w}`, ...params) ?? 0;
   const topics = ctx.db.all<TopicRow>(
-    `SELECT t.*, f.name AS forum_name FROM topics t JOIN forums f ON f.id = t.forum_id
+    `SELECT t.*, f.name AS forum_name, SUBSTR(fp.body, 1, 400) AS first_body${viewer ? ", (r.last_post_id IS NULL OR r.last_post_id < t.last_post_id) AS unread" : ""}
+       FROM topics t JOIN forums f ON f.id = t.forum_id LEFT JOIN posts fp ON fp.id = t.first_post_id
+       ${viewer ? `LEFT JOIN topic_reads r ON r.topic_id = t.id AND r.user_id = ${Number(viewer.id)}` : ""}
       WHERE ${w} ORDER BY t.last_post_at DESC LIMIT ? OFFSET ?`,
     ...params, opts.limit ?? 30, opts.offset ?? 0,
   );
@@ -674,6 +676,16 @@ export function whatsNew(ctx: Ctx, viewer: User | null, since: number, limit = 5
   const openReports = isMod(viewer) ? ctx.db.value<number>("SELECT COUNT(*) FROM reports WHERE resolved_at IS NULL") ?? 0 : 0;
   const cursor = posts.length ? posts[posts.length - 1].created_at : since;
   return { posts, members, pending, openReports, more, cursor };
+}
+
+/** Members with the most visible posts in the last `days` days — the "most helpful" list. */
+export function topPosters(ctx: Ctx, days = 365, limit = 6) {
+  return ctx.db.all<{ user_id: number; username: string; n: number; is_staff: number }>(
+    `SELECT u.id AS user_id, u.username, u.is_staff, COUNT(*) AS n FROM posts p JOIN users u ON u.id = p.user_id
+      WHERE p.status = 'visible' AND p.created_at > ? AND u.status = 'active'
+      GROUP BY u.id ORDER BY n DESC LIMIT ?`,
+    Math.floor(Date.now() / 1000) - days * 86400, limit,
+  );
 }
 
 export function stats(ctx: Ctx) {

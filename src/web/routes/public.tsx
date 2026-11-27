@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { raw } from "hono/html";
 import {
   canDelete, canEdit, canMarkSolved, canReply, canStartTopic, countView, getForum, getTopic, isForumSubscribed, isSubscribed,
-  listCategories, listForums, listPosts, listTopics, locatePost, markRead, recentTopics, search, stats, userPosts, type TopicRow,
+  listCategories, listForums, listPosts, listTopics, locatePost, markRead, recentTopics, search, stats, topPosters, userPosts, type TopicRow,
 } from "../../forum/content.js";
 import { attachmentsFor } from "../../forum/attachments.js";
 import { checkUnsubscribeSig } from "../../forum/notify.js";
@@ -27,56 +27,91 @@ export function publicRoutes(ctx: Ctx) {
     const t = c.var.t;
     const cats = listCategories(ctx);
     const s = stats(ctx);
-    const recent = recentTopics(ctx, c.var.user, { limit: 10 }).topics;
+    const recent = recentTopics(ctx, c.var.user, { limit: 12 }).topics;
+    const helpful = topPosters(ctx, 365, 6);
+    const unanswered = recentTopics(ctx, c.var.user, { limit: 1, unanswered: true }).total;
     return c.var.render("", (
-      <>
-        <PageHead title={ctx.settings.get("board.title")} sub={ctx.settings.get("board.description") || undefined} />
-        <div class="stat-strip">
-          <span><Icon name="hash" /><strong>{compactNumber(c.var.locale, s.topics)}</strong> {t("index.topics").toLowerCase()}</span>
-          <span><Icon name="message" /><strong>{compactNumber(c.var.locale, s.posts)}</strong> {t("index.posts").toLowerCase()}</span>
-          <span><Icon name="users" /><strong>{compactNumber(c.var.locale, s.members)}</strong> {t("index.members")}</span>
-          {s.newest && <span class="hide-sm">{raw(t("index.newest", { name: `<a href="${userPath(s.newest)}">${escapeHtml(s.newest.username)}</a>` }))}</span>}
-        </div>
-        {cats.length === 0 && <Empty icon="grid">{t("index.no_forums")}</Empty>}
-        {cats.map((cat) => (
-          <section class="section">
-            {cat.name && <h2 class="section-title">{cat.name}</h2>}
-            <div class="forum-grid">
-              {cat.forums.map((f) => (
-                <article class="forum-card">
-                  <span class="forum-icon" style={`--h:${hueOf(f.name)}`} aria-hidden="true">{f.name.slice(0, 1)}</span>
-                  <div class="forum-card-body">
-                    <h3><a href={forumPath(f)} class="stretched">{f.name}</a></h3>
-                    {f.description && <p class="forum-desc">{f.description}</p>}
-                    <div class="forum-stats">
-                      <span><strong>{compactNumber(c.var.locale, f.num_topics)}</strong> {t("index.topics").toLowerCase()}</span>
-                      <span><strong>{compactNumber(c.var.locale, f.num_posts)}</strong> {t("index.posts").toLowerCase()}</span>
+      <div class="with-rail">
+        <div class="main-col">
+          <section class="hero">
+            <h1>{ctx.settings.get("board.title")}</h1>
+            {ctx.settings.get("board.description") && <p class="hero-sub">{ctx.settings.get("board.description")}</p>}
+            <form class="hero-search" action="/search" method="get" role="search">
+              <Icon name="search" size={18} />
+              <input type="search" name="q" placeholder={t("index.search_hint", { n: compactNumber(c.var.locale, s.posts) })} aria-label={t("search.placeholder")} />
+              <button class="btn btn-primary" type="submit">{t("search.button")}</button>
+            </form>
+          </section>
+
+          {cats.length === 0 && <Empty icon="grid">{t("index.no_forums")}</Empty>}
+          {cats.map((cat) => (
+            <section class="block">
+              <h2 class="block-title">{cat.name || t("nav.index")}</h2>
+              <ul class="cat-list">
+                {cat.forums.map((f) => (
+                  <li class="cat-row">
+                    <span class="cat-square lg" style={`--h:${hueOf(f.name)}`} aria-hidden="true"></span>
+                    <div class="cat-main">
+                      <a href={forumPath(f)} class="cat-name stretched">{f.name}</a>
+                      {f.description && <p class="cat-desc">{f.description}</p>}
+                      {f.last_post_id && f.last_topic_id && (
+                        <p class="cat-latest"><span class="muted">{t("index.latest")}</span> {f.last_topic_subject} <span class="muted">· <Time c={c} ts={f.last_post_at} /></span></p>
+                      )}
                     </div>
-                    {f.last_post_id && f.last_topic_id ? (
-                      <div class="forum-last">
-                        <Avatar name={f.last_poster ?? "?"} size={20} />
-                        <a href={postPath(f.last_post_id)} class="truncate">{f.last_topic_subject}</a>
-                        <span class="muted nowrap"><Time c={c} ts={f.last_post_at} /></span>
-                      </div>
-                    ) : (
-                      <div class="forum-last muted">{t("index.no_posts")}</div>
-                    )}
-                  </div>
-                </article>
-              ))}
+                    <div class="cat-count"><strong>{compactNumber(c.var.locale, f.num_topics)}</strong><span>{t("index.topics").toLowerCase()}</span></div>
+                    <Icon name="chevronRight" class="cat-arrow" />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+
+          {recent.length > 0 && (
+            <section class="block">
+              <div class="block-head">
+                <h2 class="block-title">{t("index.recent")}</h2>
+                <a href="/recent" class="link-more">{t("index.see_all")}<Icon name="arrowRight" size={14} /></a>
+              </div>
+              <TopicList c={c} topics={recent} showForum />
+            </section>
+          )}
+        </div>
+
+        <aside class="rail">
+          <div class="rail-block">
+            <div class="rail-title">{t("index.at_a_glance")}</div>
+            <dl class="numbers">
+              <div><dt>{t("index.topics")}</dt><dd>{compactNumber(c.var.locale, s.topics)}</dd></div>
+              <div><dt>{t("index.posts")}</dt><dd>{compactNumber(c.var.locale, s.posts)}</dd></div>
+              <div><dt>{t("index.members_cap")}</dt><dd>{compactNumber(c.var.locale, s.members)}</dd></div>
+            </dl>
+            {unanswered > 0 && <a href="/unanswered" class="rail-link"><Icon name="message" size={15} />{t("index.unanswered_n", { n: unanswered })}<Icon name="arrowRight" size={14} /></a>}
+          </div>
+          {helpful.length > 0 && (
+            <div class="rail-block">
+              <div class="rail-title">{t("index.most_helpful")}</div>
+              <ol class="people">
+                {helpful.map((h) => (
+                  <li>
+                    <Avatar name={h.username} size={26} />
+                    <a href={userPath({ id: h.user_id })} class="truncate">{h.username}</a>
+                    {h.is_staff ? <span class="staff-dot" title={t("topic.staff")}><Icon name="shield" size={12} /></span> : null}
+                    <span class="people-n">{h.n}</span>
+                  </li>
+                ))}
+              </ol>
+              <p class="rail-note">{t("index.most_helpful_note")}</p>
             </div>
-          </section>
-        ))}
-        {recent.length > 0 && (
-          <section class="section">
-            <div class="section-head">
-              <h2 class="section-title">{t("index.recent")}</h2>
-              <a href="/recent" class="link-more">{t("nav.recent")}<Icon name="arrowRight" /></a>
+          )}
+          {c.var.user ? null : (
+            <div class="rail-block rail-cta">
+              <strong>{t("topic.join_title")}</strong>
+              <p>{t("topic.join_text")}</p>
+              <a class="btn btn-primary btn-block" href="/register">{t("nav.register")}</a>
             </div>
-            <TopicList c={c} topics={recent} showForum header />
-          </section>
-        )}
-      </>
+          )}
+        </aside>
+      </div>
     ));
   });
 
@@ -92,8 +127,8 @@ export function publicRoutes(ctx: Ctx) {
     const newTopicHref = user ? `/forum/${forum.id}/new` : `/login?next=${encodeURIComponent(`/forum/${forum.id}/new`)}`;
     return c.var.render(forum.name + (page > 1 ? ` (${page})` : ""), (
       <>
-        <Crumbs items={[{ href: "/", label: t("nav.index") }, { label: forum.name }]} />
         <PageHead
+          eyebrow={<span class="eyebrow-cat"><span class="cat-square" style={`--h:${hueOf(forum.name)}`}></span>{t("nav.index")}</span>}
           title={forum.name}
           sub={forum.description || undefined}
           actions={
@@ -111,7 +146,7 @@ export function publicRoutes(ctx: Ctx) {
           }
         />
         {forum.locked ? <Callout kind="info">{t("forum.locked_note")}</Callout> : null}
-        {topics.length ? <TopicList c={c} topics={topics} header /> : <Empty>{t("forum.no_topics")}</Empty>}
+        {topics.length ? <TopicList c={c} topics={topics} /> : <Empty>{t("forum.no_topics")}</Empty>}
         <Pager c={c} page={page} pages={pages} href={(p) => `${forumPath(forum)}${p > 1 ? `?page=${p}` : ""}`} />
         <p class="page-foot"><a href={`/forum/${forum.id}/feed.xml`}><Icon name="rss" />{t("footer.feed")}</a></p>
       </>
@@ -144,166 +179,156 @@ export function publicRoutes(ctx: Ctx) {
     const subscribed = user ? isSubscribed(ctx, user.id, topic.id) : false;
     const replyable = canReply(topic, forum, user);
     return c.var.render(topic.subject + (page > 1 ? ` (${page})` : ""), (
-      <>
-        <Crumbs items={[{ href: "/", label: t("nav.index") }, { href: forumPath(forum), label: forum.name }]} />
-        <div class="topic-layout">
-          <div class="topic-main">
-            <header class="topic-head">
-              <h1>{topic.subject}</h1>
-              <div class="topic-meta">
-                {topic.solved_post_id ? <span class="chip chip-ok"><Icon name="checkCircle" size={13} />{t("forum.solved")}</span> : null}
-                {topic.sticky ? <span class="chip chip-warn"><Icon name="pin" size={13} />{t("forum.sticky")}</span> : null}
-                {topic.closed ? <span class="chip"><Icon name="lock" size={13} />{t("forum.closed")}</span> : null}
-                <a href={forumPath(forum)} class="chip chip-forum" style={`--h:${hueOf(forum.name)}`}>{forum.name}</a>
-                <span class="muted">{t("forum.started_by", { name: topic.author_name })} · <Time c={c} ts={topic.created_at} /></span>
-              </div>
-            </header>
-            {topic.status === "deleted" && <Callout kind="bad">{t("topic.deleted_note")}</Callout>}
-            {topic.status === "pending" && <Callout kind="warn">{t("topic.pending_note")}</Callout>}
-            {solved && page === 1 && (
-              <a class="solution-card" href={postPath(solved.id)}>
-                <span class="solution-icon"><Icon name="checkCircle" size={20} /></span>
-                <span class="solution-text">
-                  <strong>{t("topic.solved_by", { name: solved.author_name })}</strong>
-                  <span class="muted">{excerpt(solved.body, 160)}</span>
-                </span>
-                <Icon name="arrowRight" />
-              </a>
-            )}
-            <Pager c={c} page={page} pages={pages} href={(p) => topicPath(topic, p)} />
-            <div class="posts">
-              {posts.map((p, i) => {
-                const n = (page - 1) * perPosts() + i + 1;
-                const isSolution = p.id === topic.solved_post_id;
-                return (
-                  <article class={`post${p.status === "pending" ? " is-pending" : ""}${isSolution ? " is-solution" : ""}${p.author_staff ? " is-staff" : ""}`} id={`p${p.id}`}>
-                    <div class="post-gutter"><Avatar name={p.author_name} size={40} href={p.user_id ? userPath({ id: p.user_id }) : null} /></div>
-                    <div class="post-main">
-                      <header class="post-head">
-                        <div class="post-who">
-                          <UserLink id={p.user_id} name={p.author_name} />
-                          <Badges c={c} role={p.author_role} staff={p.author_staff} />
-                          {p.author_title && <span class="post-title muted">{p.author_title}</span>}
-                        </div>
-                        <div class="post-when">
-                          {isSolution && <span class="chip chip-ok"><Icon name="check" size={12} />{t("topic.solution")}</span>}
-                          {p.via === "mcp" && <span class="chip" title={t("topic.via_mcp")}><Icon name="sparkles" size={12} />MCP</span>}
-                          <a href={postPath(p.id)} class="permalink muted"><Time c={c} ts={p.created_at} /></a>
-                          <a href={postPath(p.id)} class="post-num muted" aria-label={`#${n}`}>#{n}</a>
-                        </div>
-                      </header>
-                      {p.status === "pending" && <p class="pending-note"><Icon name="clock" size={14} />{t("topic.pending_note")}</p>}
-                      <div class="prose"><Html html={p.html} /></div>
-                      <AttachmentList c={c} list={files.get(p.id)} />
-                      {p.edited_at && p.edited_by && <p class="edited muted">{t("topic.edited", { name: p.edited_by, date: "" })}<Time c={c} ts={p.edited_at} /></p>}
-                      <footer class="post-actions">
-                        {replyable && p.status === "visible" && (
-                          <a href={`/topic/${topic.id}/reply?quote=${p.id}`} class="act js-quote" data-post={p.id} data-author={p.author_name}><Icon name="quote" />{t("topic.quote")}</a>
-                        )}
-                        {canMarkSolved(topic, user) && p.id !== topic.first_post_id && p.status === "visible" && (
-                          <form method="post" action={`/topic/${topic.id}/solved`}>
-                            <Hidden c={c} />
-                            {isSolution
-                              ? <button class="act" name="post" value=""><Icon name="x" />{t("topic.unmark_solution")}</button>
-                              : <button class="act act-ok" name="post" value={String(p.id)}><Icon name="checkCircle" />{t("topic.mark_solution")}</button>}
-                          </form>
-                        )}
-                        {canEdit(ctx, p, topic, user) && <a href={`/post/${p.id}/edit`} class="act"><Icon name="edit" />{t("topic.edit")}</a>}
-                        {canDelete(p, topic, user) && (
-                          <form method="post" action={`/post/${p.id}/delete`} class="js-confirm" data-confirm={p.id === topic.first_post_id ? t("topic.delete_topic_confirm") : t("topic.delete_confirm")}>
-                            <Hidden c={c} /><button class="act act-danger"><Icon name="trash" />{t("topic.delete")}</button>
-                          </form>
-                        )}
-                        {mod && p.status === "pending" && (
-                          <>
-                            <form method="post" action={`/moderation/post/${p.id}/approve`}><Hidden c={c} /><button class="act act-ok"><Icon name="check" />{t("post.approve")}</button></form>
-                            <form method="post" action={`/moderation/post/${p.id}/spam`}><Hidden c={c} /><button class="act act-danger"><Icon name="x" />{t("post.spam")}</button></form>
-                          </>
-                        )}
-                        {user && p.user_id !== user.id && p.status === "visible" && (
-                          <a href={`/post/${p.id}/report`} class="act act-quiet"><Icon name="flag" />{t("topic.report")}</a>
-                        )}
-                      </footer>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-            <Pager c={c} page={page} pages={pages} href={(p) => topicPath(topic, p)} />
-            {topic.closed && !mod ? <Callout kind="info"><Icon name="lock" size={14} /> {t("topic.closed_note")}</Callout> : null}
-            {replyable && page === pages && user && (
-              <section class="reply-box" id="reply">
-                <div class="post-gutter"><Avatar name={user.username} size={40} /></div>
-                <div class="post-main">
-                  <h2 class="reply-title">{t("topic.reply")}</h2>
-                  <Editor ctx={ctx} c={c} action={`/topic/${topic.id}/reply`} submit={t("editor.submit")} compact />
-                </div>
-              </section>
-            )}
-            {!user && (
-              <div class="join-card">
-                <div>
-                  <strong>{t("topic.join_title")}</strong>
-                  <p class="muted">{t("topic.join_text")}</p>
-                </div>
-                <div class="actions">
-                  <a class="btn btn-secondary" href={`/login?next=${encodeURIComponent(topicPath(topic, page) + "#reply")}`}>{t("nav.login")}</a>
-                  <a class="btn btn-primary" href="/register">{t("nav.register")}</a>
-                </div>
-              </div>
-            )}
+      <article class="thread">
+        <header class="thread-head">
+          <a href={forumPath(forum)} class="eyebrow-cat"><span class="cat-square" style={`--h:${hueOf(forum.name)}`}></span>{forum.name}</a>
+          <h1>{topic.subject}</h1>
+          <div class="thread-meta">
+            <Avatar name={topic.author_name} size={22} />
+            <span><strong>{topic.author_name}</strong></span>
+            <span class="dot">·</span>
+            <Time c={c} ts={topic.created_at} />
+            {topic.solved_post_id ? <span class="badge badge-ok"><Icon name="checkCircle" size={13} />{t("forum.solved")}</span> : null}
+            {topic.sticky ? <span class="badge"><Icon name="pin" size={13} />{t("forum.sticky")}</span> : null}
+            {topic.closed ? <span class="badge"><Icon name="lock" size={13} />{t("forum.closed")}</span> : null}
           </div>
-
-          <aside class="topic-aside">
-            <div class="aside-card">
-              {replyable && user && <a href="#reply" class="btn btn-primary btn-block"><Icon name="reply" />{t("topic.reply")}</a>}
+          <div class="thread-bar">
+            <div class="thread-stats">
+              <span><strong>{compactNumber(c.var.locale, topic.num_replies)}</strong> {t("forum.replies").toLowerCase()}</span>
+              <span><strong>{compactNumber(c.var.locale, topic.num_views)}</strong> {t("forum.views").toLowerCase()}</span>
+              {participants.length > 1 && (
+                <span class="stack" title={participants.map((p) => p.author_name).join(", ")}>
+                  {participants.slice(0, 6).map((p) => <Avatar name={p.author_name} size={22} />)}
+                </span>
+              )}
+            </div>
+            <div class="thread-actions">
+              <a href={`/topic/${topic.id}/feed.xml`} class="icon-btn" title={t("footer.feed")} aria-label={t("footer.feed")}><Icon name="rss" size={16} /></a>
               {user && (
                 <form method="post" action={`/topic/${topic.id}/subscribe`}>
                   <Hidden c={c} />
                   {subscribed
-                    ? <button class="btn btn-secondary btn-block" name="on" value="0"><Icon name="bellOff" />{t("topic.unsubscribe")}</button>
-                    : <button class="btn btn-secondary btn-block" name="on" value="1"><Icon name="bell" />{t("topic.subscribe")}</button>}
+                    ? <button class="btn btn-secondary btn-sm" name="on" value="0"><Icon name="bellOff" />{t("forum.unsubscribe_short")}</button>
+                    : <button class="btn btn-secondary btn-sm" name="on" value="1"><Icon name="bell" />{t("forum.subscribe_short")}</button>}
                 </form>
               )}
-              <dl class="facts">
-                <div><dt>{t("forum.replies")}</dt><dd>{compactNumber(c.var.locale, topic.num_replies)}</dd></div>
-                <div><dt>{t("forum.views")}</dt><dd>{compactNumber(c.var.locale, topic.num_views)}</dd></div>
-                <div><dt>{t("topic.created")}</dt><dd><Time c={c} ts={topic.created_at} /></dd></div>
-                {topic.last_post_at && topic.num_replies > 0 && <div><dt>{t("topic.last_reply")}</dt><dd><Time c={c} ts={topic.last_post_at} /></dd></div>}
-              </dl>
-              {participants.length > 0 && (
-                <div class="participants">
-                  <span class="aside-label">{t("topic.participants")}</span>
-                  <div class="avatar-stack">
-                    {participants.map((p) => <span title={`${p.author_name} (${p.n})`}><Avatar name={p.author_name} size={28} href={p.user_id ? userPath({ id: p.user_id }) : null} /></span>)}
-                  </div>
-                </div>
-              )}
-              <a href={`/topic/${topic.id}/feed.xml`} class="aside-link"><Icon name="rss" />{t("footer.feed")}</a>
+              {replyable && user && <a href="#reply" class="btn btn-primary btn-sm"><Icon name="reply" />{t("topic.reply")}</a>}
             </div>
-            {mod && (
-              <details class="aside-card mod-tools">
-                <summary><Icon name="shield" />{t("topic.moderate")}</summary>
-                <form method="post" action={`/topic/${topic.id}/moderate`} class="stack">
-                  <Hidden c={c} />
-                  <button class="btn btn-secondary btn-block" name="closed" value={topic.closed ? "0" : "1"}><Icon name="lock" />{topic.closed ? t("topic.open") : t("topic.close")}</button>
-                  <button class="btn btn-secondary btn-block" name="sticky" value={topic.sticky ? "0" : "1"}><Icon name="pin" />{topic.sticky ? t("topic.unstick") : t("topic.stick")}</button>
-                  <label class="field">
-                    <span class="label">{t("topic.move")}</span>
-                    <select class="input" name="forum_id">
-                      {forums.map((f) => <option value={String(f.id)} selected={f.id === topic.forum_id}>{f.name}</option>)}
-                    </select>
-                  </label>
-                  <button class="btn btn-secondary btn-block" name="move" value="1">{t("topic.move_button")}</button>
-                  {topic.status === "deleted" && topic.first_post_id && (
-                    <button class="btn btn-secondary btn-block" formaction={`/moderation/post/${topic.first_post_id}/restore`}>{t("post.restore")}</button>
+          </div>
+        </header>
+
+        {topic.status === "deleted" && <Callout kind="bad">{t("topic.deleted_note")}</Callout>}
+        {topic.status === "pending" && <Callout kind="warn">{t("topic.pending_note")}</Callout>}
+        {solved && page === 1 && (
+          <a class="answer-teaser" href={postPath(solved.id)}>
+            <span class="answer-icon"><Icon name="checkCircle" size={18} /></span>
+            <span class="answer-text">
+              <span class="answer-label">{t("topic.solved_by", { name: solved.author_name })}</span>
+              <span class="answer-excerpt">{excerpt(solved.body, 180)}</span>
+            </span>
+            <Icon name="arrowRight" size={16} />
+          </a>
+        )}
+        <Pager c={c} page={page} pages={pages} href={(p) => topicPath(topic, p)} />
+
+        <div class="posts">
+          {posts.map((p, i) => {
+            const n = (page - 1) * perPosts() + i + 1;
+            const isSolution = p.id === topic.solved_post_id;
+            return (
+              <section class={`post${p.status === "pending" ? " is-pending" : ""}${isSolution ? " is-solution" : ""}`} id={`p${p.id}`}>
+                <header class="post-head">
+                  <Avatar name={p.author_name} size={32} href={p.user_id ? userPath({ id: p.user_id }) : null} />
+                  <div class="post-who">
+                    <div class="post-name">
+                      <UserLink id={p.user_id} name={p.author_name} />
+                      <Badges c={c} role={p.author_role} staff={p.author_staff} />
+                      {isSolution && <span class="badge badge-ok"><Icon name="check" size={12} />{t("topic.solution")}</span>}
+                    </div>
+                    <div class="post-sub">
+                      {p.author_title && <><span>{p.author_title}</span><span class="dot">·</span></>}
+                      <a href={postPath(p.id)} class="permalink"><Time c={c} ts={p.created_at} /></a>
+                      {p.via === "mcp" && <><span class="dot">·</span><span title={t("topic.via_mcp")}><Icon name="sparkles" size={12} /> MCP</span></>}
+                    </div>
+                  </div>
+                  <a href={postPath(p.id)} class="post-num" aria-label={`#${n}`}>#{n}</a>
+                </header>
+                {p.status === "pending" && <p class="pending-note"><Icon name="clock" size={14} />{t("topic.pending_note")}</p>}
+                <div class="prose"><Html html={p.html} /></div>
+                <AttachmentList c={c} list={files.get(p.id)} />
+                {p.edited_at && p.edited_by && <p class="edited">{t("topic.edited", { name: p.edited_by, date: "" })}<Time c={c} ts={p.edited_at} /></p>}
+                <footer class="post-actions">
+                  {replyable && p.status === "visible" && (
+                    <a href={`/topic/${topic.id}/reply?quote=${p.id}`} class="act js-quote" data-post={p.id} data-author={p.author_name}><Icon name="quote" />{t("topic.quote")}</a>
                   )}
-                </form>
-              </details>
-            )}
-          </aside>
+                  {canMarkSolved(topic, user) && p.id !== topic.first_post_id && p.status === "visible" && (
+                    <form method="post" action={`/topic/${topic.id}/solved`}>
+                      <Hidden c={c} />
+                      {isSolution
+                        ? <button class="act" name="post" value=""><Icon name="x" />{t("topic.unmark_solution")}</button>
+                        : <button class="act act-ok" name="post" value={String(p.id)}><Icon name="checkCircle" />{t("topic.mark_solution")}</button>}
+                    </form>
+                  )}
+                  {canEdit(ctx, p, topic, user) && <a href={`/post/${p.id}/edit`} class="act"><Icon name="edit" />{t("topic.edit")}</a>}
+                  {canDelete(p, topic, user) && (
+                    <form method="post" action={`/post/${p.id}/delete`} class="js-confirm" data-confirm={p.id === topic.first_post_id ? t("topic.delete_topic_confirm") : t("topic.delete_confirm")}>
+                      <Hidden c={c} /><button class="act act-danger"><Icon name="trash" />{t("topic.delete")}</button>
+                    </form>
+                  )}
+                  {mod && p.status === "pending" && (
+                    <>
+                      <form method="post" action={`/moderation/post/${p.id}/approve`}><Hidden c={c} /><button class="act act-ok"><Icon name="check" />{t("post.approve")}</button></form>
+                      <form method="post" action={`/moderation/post/${p.id}/spam`}><Hidden c={c} /><button class="act act-danger"><Icon name="x" />{t("post.spam")}</button></form>
+                    </>
+                  )}
+                  {user && p.user_id !== user.id && p.status === "visible" && (
+                    <a href={`/post/${p.id}/report`} class="act act-quiet"><Icon name="flag" />{t("topic.report")}</a>
+                  )}
+                </footer>
+              </section>
+            );
+          })}
         </div>
-      </>
+        <Pager c={c} page={page} pages={pages} href={(p) => topicPath(topic, p)} />
+        {topic.closed && !mod ? <Callout kind="info">{t("topic.closed_note")}</Callout> : null}
+
+        {replyable && page === pages && user && (
+          <section class="reply" id="reply">
+            <h2 class="reply-title">{t("topic.your_reply")}</h2>
+            <Editor ctx={ctx} c={c} action={`/topic/${topic.id}/reply`} submit={t("editor.submit")} compact />
+          </section>
+        )}
+        {!user && (
+          <div class="join">
+            <div>
+              <strong>{t("topic.join_title")}</strong>
+              <p>{t("topic.join_text")}</p>
+            </div>
+            <div class="actions">
+              <a class="btn btn-secondary" href={`/login?next=${encodeURIComponent(topicPath(topic, page) + "#reply")}`}>{t("nav.login")}</a>
+              <a class="btn btn-primary" href="/register">{t("nav.register")}</a>
+            </div>
+          </div>
+        )}
+
+        {mod && (
+          <details class="mod-panel">
+            <summary><Icon name="shield" size={15} />{t("topic.moderate")}</summary>
+            <form method="post" action={`/topic/${topic.id}/moderate`} class="mod-panel-body">
+              <Hidden c={c} />
+              <button class="btn btn-secondary btn-sm" name="closed" value={topic.closed ? "0" : "1"}><Icon name="lock" />{topic.closed ? t("topic.open") : t("topic.close")}</button>
+              <button class="btn btn-secondary btn-sm" name="sticky" value={topic.sticky ? "0" : "1"}><Icon name="pin" />{topic.sticky ? t("topic.unstick") : t("topic.stick")}</button>
+              <select class="input-sm" name="forum_id" aria-label={t("topic.move")}>
+                {forums.map((f) => <option value={String(f.id)} selected={f.id === topic.forum_id}>{f.name}</option>)}
+              </select>
+              <button class="btn btn-secondary btn-sm" name="move" value="1">{t("topic.move_button")}</button>
+              {topic.status === "deleted" && topic.first_post_id && (
+                <button class="btn btn-secondary btn-sm" formaction={`/moderation/post/${topic.first_post_id}/restore`}>{t("post.restore")}</button>
+              )}
+            </form>
+          </details>
+        )}
+      </article>
     ));
   });
 
@@ -325,7 +350,7 @@ export function publicRoutes(ctx: Ctx) {
           <a href="/recent" class={`seg-btn${kind === "recent" ? " on" : ""}`}>{t("nav.recent")}</a>
           <a href="/unanswered" class={`seg-btn${kind === "unanswered" ? " on" : ""}`}>{t("nav.unanswered")}</a>
         </nav>
-        {topics.length ? <TopicList c={c} topics={topics} showForum header /> : <Empty icon="checkCircle">{t("list.empty")}</Empty>}
+        {topics.length ? <TopicList c={c} topics={topics} showForum /> : <Empty icon="checkCircle">{t("list.empty")}</Empty>}
         <Pager c={c} page={page} pages={Math.max(1, Math.ceil(total / perTopics()))} href={(p) => `/${kind}${p > 1 ? `?page=${p}` : ""}`} />
       </>
     ));
@@ -458,49 +483,38 @@ export function publicRoutes(ctx: Ctx) {
   return app;
 }
 
-export function TopicList({ c, topics, showForum, header }: { c: C; topics: TopicRow[]; showForum?: boolean; header?: boolean }) {
+export function TopicList({ c, topics, showForum }: { c: C; topics: TopicRow[]; showForum?: boolean; header?: boolean }) {
   const t = c.var.t;
   return (
-    <div class="topic-list">
-      {header && (
-        <div class="tl-head" aria-hidden="true">
-          <span>{t("forum.topic")}</span>
-          <span class="tl-num">{t("forum.replies")}</span>
-          <span class="tl-num hide-sm">{t("forum.views")}</span>
-          <span class="tl-act">{t("forum.activity")}</span>
-        </div>
-      )}
-      <ul>
-        {topics.map((tp) => (
-          <li class={`tl-row${tp.unread ? " unread" : ""}${tp.sticky ? " sticky" : ""}`}>
-            <Avatar name={tp.author_name} size={36} />
-            <div class="tl-main">
-              <div class="tl-title-row">
-                {tp.sticky ? <Icon name="pin" size={14} class="tl-pin" /> : null}
-                <a class="tl-title" href={topicPath(tp)}>{tp.subject}</a>
-                {tp.solved_post_id ? <span class="chip chip-ok" title={t("forum.solved")}><Icon name="check" size={12} />{t("forum.solved")}</span> : null}
-                {tp.closed ? <span class="chip" title={t("forum.closed")}><Icon name="lock" size={12} /></span> : null}
-                {tp.status === "pending" ? <span class="chip chip-warn">{t("forum.pending")}</span> : null}
-              </div>
-              <div class="tl-meta">
-                {showForum && tp.forum_name && <span class="chip chip-forum" style={`--h:${hueOf(tp.forum_name)}`}>{tp.forum_name}</span>}
-                <span>{tp.author_name}</span>
-                <span class="dot">·</span>
-                <Time c={c} ts={tp.created_at} />
-                <span class="show-sm"><span class="dot">·</span><Icon name="message" size={12} /> {tp.num_replies}</span>
-              </div>
+    <ul class="topics">
+      {topics.map((tp) => (
+        <li class={`topic${tp.unread ? " unread" : ""}${tp.sticky ? " sticky" : ""}`}>
+          <div class="topic-main">
+            <div class="topic-title-row">
+              {tp.sticky ? <Icon name="pin" size={14} class="topic-pin" /> : null}
+              <a class="topic-title" href={topicPath(tp)}>{tp.subject}</a>
+              {tp.solved_post_id ? <span class="badge badge-ok" title={t("forum.solved")}><Icon name="check" size={12} />{t("forum.solved")}</span> : null}
+              {tp.closed ? <span class="badge" title={t("forum.closed")}><Icon name="lock" size={12} /></span> : null}
+              {tp.status === "pending" ? <span class="badge badge-warn">{t("forum.pending")}</span> : null}
             </div>
-            <div class={`tl-num${tp.num_replies === 0 ? " zero" : ""}`} title={t("forum.replies_n", { n: tp.num_replies })}>{compactNumber(c.var.locale, tp.num_replies)}</div>
-            <div class="tl-num hide-sm muted">{compactNumber(c.var.locale, tp.num_views)}</div>
-            <div class="tl-act">
-              <a href={tp.last_post_id ? postPath(tp.last_post_id) : topicPath(tp)} title={tp.last_poster ?? ""}>
-                <Time c={c} ts={tp.last_post_at} />
-              </a>
-              <span class="muted truncate">{tp.last_poster}</span>
+            {tp.first_body && <p class="topic-excerpt">{excerpt(tp.first_body, 170)}</p>}
+            <div class="topic-meta">
+              {showForum && tp.forum_name && <span class="meta-cat"><span class="cat-square" style={`--h:${hueOf(tp.forum_name)}`}></span>{tp.forum_name}</span>}
+              <span class="meta-author"><Avatar name={tp.author_name} size={18} />{tp.author_name}</span>
+              <span class="dot">·</span>
+              <Time c={c} ts={tp.created_at} />
             </div>
-          </li>
-        ))}
-      </ul>
-    </div>
+          </div>
+          <div class="topic-side">
+            <span class={`replies${tp.num_replies === 0 ? " none" : ""}`} title={t("forum.replies_n", { n: tp.num_replies })}>
+              <Icon name="message" size={15} />{compactNumber(c.var.locale, tp.num_replies)}
+            </span>
+            <a class="last" href={tp.last_post_id ? postPath(tp.last_post_id) : topicPath(tp)} title={tp.last_poster ?? ""}>
+              <Time c={c} ts={tp.last_post_at} />
+            </a>
+          </div>
+        </li>
+      ))}
+    </ul>
   );
 }
