@@ -195,3 +195,19 @@ describe("attachments", () => {
     expect(served.headers.get("content-type")).toBe("text/plain; charset=utf-8");
   });
 });
+
+describe("language switch", () => {
+  it("remembers the chosen language in a cookie and in the member profile", async () => {
+    const { ctx, app } = setup();
+    const b = new Browser(app);
+    const r = await b.get("/lang/cs?next=/recent");
+    expect(r.status).toBe(302);
+    expect(r.location).toBe("/recent");
+    expect((await b.get("/recent")).text).toContain("Nejnovější diskuze");
+    await login(b, "Alice", "alicepass1");
+    await b.get("/lang/en?next=/");
+    expect(getUserByName(ctx, "Alice")!.locale).toBe("en");
+    expect((await b.get("//evil.example")).status).toBe(404);
+    expect((await b.get("/lang/cs?next=//evil.example")).location).toBe("/");
+  });
+});

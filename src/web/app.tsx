@@ -2,7 +2,9 @@ import { Hono } from "hono";
 import { fileURLToPath } from "node:url";
 import type { Child } from "hono/jsx";
 import { ForumError, type Ctx } from "../forum/types.js";
-import { pickLocale, translator } from "../lib/i18n.js";
+import { pickLocale, SUPPORTED_LOCALES, translator } from "../lib/i18n.js";
+import { getCookie, setCookie } from "hono/cookie";
+import { safeNext } from "../lib/util.js";
 import { mcpRoutes } from "../mcp/routes.js";
 import type { AppEnv } from "./env.js";
 import { Layout } from "./layout.js";
@@ -44,7 +46,9 @@ export function createApp(ctx: Ctx): Hono<AppEnv> {
     const machine = MACHINE.test(path);
     const session = machine && !path.startsWith("/unsubscribe") ? null : loadSession(ctx, c);
     const user = session?.user ?? null;
-    const locale = user?.locale || pickLocale(c.req.header("accept-language"), ctx.settings.get("board.locale"));
+    const cookieLang = getCookie(c, "mcpbb_lang");
+    const locale = user?.locale || (cookieLang && SUPPORTED_LOCALES.includes(cookieLang) ? cookieLang : null)
+      || pickLocale(c.req.header("accept-language"), ctx.settings.get("board.locale"));
     c.set("user", user);
     c.set("locale", locale);
     c.set("t", translator(locale));
@@ -85,6 +89,16 @@ export function createApp(ctx: Ctx): Hono<AppEnv> {
       c.header("x-frame-options", "DENY");
       if (user) c.header("cache-control", "private, no-store");
     }
+  });
+
+  // language switch: remembered in a cookie, and in the profile of a signed-in member
+  app.get("/lang/:code", (c) => {
+    const code = c.req.param("code");
+    if (SUPPORTED_LOCALES.includes(code)) {
+      setCookie(c, "mcpbb_lang", code, { path: "/", maxAge: 365 * 86400, sameSite: "Lax", secure: ctx.config.publicUrl.startsWith("https://") });
+      if (c.var.user) ctx.db.run("UPDATE users SET locale = ? WHERE id = ?", code, c.var.user.id);
+    }
+    return c.redirect(safeNext(c.req.query("next")));
   });
 
   app.route("/", miscRoutes(ctx, PUBLIC_DIR));

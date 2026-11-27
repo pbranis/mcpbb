@@ -2,7 +2,9 @@ import type { Child } from "hono/jsx";
 import { raw } from "hono/html";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { formatDate, relativeTime } from "../lib/i18n.js";
+import { formatDate, relativeTime, SUPPORTED_LOCALES } from "../lib/i18n.js";
+
+const LANG_NAMES: Record<string, string> = { en: "English", cs: "Čeština" };
 import { renderMarkdown } from "../lib/markdown.js";
 import { isAdmin, isMod, type Ctx, type User } from "../forum/types.js";
 import { userPath } from "../forum/urls.js";
@@ -101,6 +103,11 @@ export function Layout(props: { ctx: Ctx; c: C; title: string; children: Child; 
               <kbd aria-hidden="true">/</kbd>
             </form>
             <div class="topbar-actions">
+              <nav class="lang" aria-label={t("profile.language")}>
+                {SUPPORTED_LOCALES.map((l) => (
+                  <a href={`/lang/${l}?next=${encodeURIComponent(path + url.search)}`} class={l === c.var.locale ? "on" : undefined} hreflang={l} lang={l} title={LANG_NAMES[l] ?? l}>{l.toUpperCase()}</a>
+                ))}
+              </nav>
               {isMod(user) && (
                 <a class="icon-btn" href="/moderation" title={t("nav.moderation")} aria-label={t("nav.moderation")}>
                   <Icon name="inbox" size={18} />
