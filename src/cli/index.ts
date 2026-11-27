@@ -9,6 +9,8 @@
  *   mcpbb spam-apply                    delete everything marked as spam
  *   mcpbb user <name> [--role admin|moderator|member] [--staff on|off] [--mcp "forum.read forum.write"]
  *                     [--password <pw>] [--title <text>] [--trusted on|off]
+ *                     [--sso microsoft:<login>[,<login>…]]  sign-in a member's work account in advance
+ *                     (honoured only for trusted tenants, see MICROSOFT_TRUSTED_TENANTS)
  *   mcpbb create-admin <name> <email> <password>
  *   mcpbb reset-link <name>              print a one-time password reset link (valid 2 hours)
  *   mcpbb set <setting.key> <value>     e.g. mcpbb set board.title "My forum"; translations of board
@@ -128,6 +130,16 @@ async function main() {
       }
       if (opts.status) ctx.db.run("UPDATE users SET status = ? WHERE id = ?", opts.status, u.id);
       if (opts.password) setPassword(ctx, u.id, opts.password);
+      if (opts.sso !== undefined) {
+        const m = opts.sso.match(/^(google|microsoft):(.+)$/);
+        if (!m) throw new Error("--sso expects provider:login, e.g. microsoft:jane@example.onmicrosoft.com");
+        for (const login of m[2].split(",").map((s) => s.trim().toLowerCase()).filter((s) => s.includes("@"))) {
+          ctx.db.run("INSERT OR REPLACE INTO user_identities (provider, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)",
+            m[1], `login:${login}`, u.id, login, Math.floor(Date.now() / 1000));
+        }
+        const rows = ctx.db.all<{ provider: string; subject: string }>("SELECT provider, subject FROM user_identities WHERE user_id = ?", u.id);
+        console.log(`sign-in methods: ${rows.map((r) => `${r.provider}:${r.subject.startsWith("login:") ? r.subject.slice(6) + " (until the first sign-in)" : "linked"}`).join(", ")}`);
+      }
       ctx.db.run(
         "INSERT INTO audit_log (at, user_id, actor, via, action, target, detail) VALUES (?, NULL, 'cli', 'cli', 'user.update', ?, ?)",
         Math.floor(Date.now() / 1000), `user:${u.id}`, JSON.stringify({ ...opts, password: opts.password ? "***" : undefined }),

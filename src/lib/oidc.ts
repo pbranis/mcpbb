@@ -43,8 +43,10 @@ export function providers(config: Config): Provider[] {
       discovery: `https://login.microsoftonline.com/${encodeURIComponent(m.tenant)}/v2.0/.well-known/openid-configuration`,
       clientId: m.clientId, clientSecret: m.clientSecret,
       issuer: multi ? /^https:\/\/login\.microsoftonline\.com\/[0-9a-f-]{36}\/v2\.0$/ : `https://login.microsoftonline.com/${m.tenant}/v2.0`,
-      // a single-tenant (organisation) login is managed by the organisation; multi-tenant emails are not verified
-      trustEmail: () => !multi,
+      // a single-tenant (organisation) login is managed by the organisation, and so are the
+      // tenants listed as trusted; other multi-tenant and personal-account emails are not verified
+      trustEmail: (c) => !multi || (typeof c.tid === "string" && m.trustedTenants.includes(c.tid.toLowerCase())
+        && String(c.iss).toLowerCase() === `https://login.microsoftonline.com/${c.tid.toLowerCase()}/v2.0`),
     });
   }
   return out;
@@ -104,7 +106,7 @@ export async function beginLogin(p: Provider, redirectUri: string, next: string)
   return { url: `${meta.authorization_endpoint}?${q}`, pending };
 }
 
-export interface Identity { subject: string; email: string | null; emailTrusted: boolean; name: string | null }
+export interface Identity { subject: string; email: string | null; emailTrusted: boolean; name: string | null; logins: string[] }
 
 function jwtClaims(jwt: string): Record<string, any> | null {
   const parts = jwt.split(".");
@@ -144,6 +146,12 @@ export async function finishLogin(p: Provider, redirectUri: string, pending: Pen
   if (!c.nonce || !safeEqual(String(c.nonce), pending.nonce)) throw new Error("nonce mismatch");
   if (typeof c.exp === "number" && c.exp * 1000 < Date.now() - 60_000) throw new Error("id_token expired");
   const subject = p.id === "microsoft" && c.tid ? `${c.tid}:${c.oid ?? c.sub}` : String(c.sub);
-  const email = typeof c.email === "string" ? c.email : typeof c.preferred_username === "string" && c.preferred_username.includes("@") ? c.preferred_username : null;
-  return { subject, email, emailTrusted: !!email && p.trustEmail(c), name: typeof c.name === "string" ? c.name : null };
+  const upn = typeof c.preferred_username === "string" && c.preferred_username.includes("@") ? c.preferred_username : null;
+  const email = typeof c.email === "string" ? c.email : upn;
+  const trusted = p.trustEmail(c);
+  return {
+    subject, email, emailTrusted: !!email && trusted, name: typeof c.name === "string" ? c.name : null,
+    // names an administrator may assign to a member in advance (mcpbb user … --sso), only when vouched for
+    logins: trusted ? [...new Set([email, upn].filter((x): x is string => !!x).map((x) => x.toLowerCase()))] : [],
+  };
 }

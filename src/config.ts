@@ -28,7 +28,7 @@ export interface Config {
   uploads: { maxBytes: number; types: string[] };
   providers: {
     google: { clientId: string; clientSecret: string } | null;
-    microsoft: { clientId: string; clientSecret: string; tenant: string; label: string } | null;
+    microsoft: { clientId: string; clientSecret: string; tenant: string; label: string; trustedTenants: string[] } | null;
   };
 }
 
@@ -114,6 +114,9 @@ export function loadConfig(overrides: Partial<Record<string, string>> = {}): Con
             clientSecret: env("MICROSOFT_CLIENT_SECRET"),
             tenant: env("MICROSOFT_TENANT", "common"),
             label: env("MICROSOFT_LABEL", "Microsoft"),
+            // organisations (tenant IDs) whose accounts are vouched for: their addresses and
+            // login names may link existing forum accounts, e.g. your own company with tenant=common
+            trustedTenants: env("MICROSOFT_TRUSTED_TENANTS").split(/[\s,]+/).map((s) => s.trim().toLowerCase()).filter(Boolean),
           }
         : null,
     },

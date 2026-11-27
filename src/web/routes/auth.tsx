@@ -323,6 +323,21 @@ export function authRoutes(ctx: Ctx) {
     let user: User | undefined;
     const link = ctx.db.get<{ user_id: number }>("SELECT user_id FROM user_identities WHERE provider = ? AND subject = ?", p.id, id.subject);
     if (link) user = getUser(ctx, link.user_id);
+    if (!user && id.logins.length) {
+      // a login an administrator assigned to an existing member (mcpbb user <name> --sso provider:login)
+      const marks = id.logins.map((l) => `login:${l}`);
+      const pre = ctx.db.get<{ user_id: number }>(
+        `SELECT user_id FROM user_identities WHERE provider = ? AND subject IN (${marks.map(() => "?").join(", ")})`, p.id, ...marks,
+      );
+      const member = pre ? getUser(ctx, pre.user_id) : undefined;
+      if (member && member.status !== "banned" && member.status !== "deleted") {
+        ctx.db.tx(() => {
+          ctx.db.run("DELETE FROM user_identities WHERE provider = ? AND user_id = ? AND subject LIKE 'login:%'", p.id, member.id);
+          ctx.db.run("INSERT OR IGNORE INTO user_identities (provider, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)", p.id, id.subject, member.id, id.email, now());
+        });
+        user = member;
+      }
+    }
     if (!user && id.email && id.emailTrusted) {
       const byEmail = getUserByEmail(ctx, id.email);
       if (byEmail && byEmail.status !== "banned" && byEmail.status !== "deleted" && !(byEmail.email_verified && byEmail.status === "active")) {

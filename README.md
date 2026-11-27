@@ -130,6 +130,7 @@ registration and moderation are edited in the admin panel.
 | `MCPBB_UPLOAD_TYPES` | images, pdf, zip, 7z, text | MIME types allowed. The type is detected from file content. |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | – | Enables "Continue with Google". Redirect URI: `<public url>/auth/google/callback`. |
 | `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` / `MICROSOFT_TENANT` / `MICROSOFT_LABEL` | – / – / `common` / `Microsoft` | Enables "Continue with Microsoft". A tenant ID limits sign-in to one organisation. Redirect URI: `<public url>/auth/microsoft/callback`. |
+| `MICROSOFT_TRUSTED_TENANTS` | – | Tenant IDs (e.g. your own company) whose accounts are vouched for while anyone may sign in: their addresses link existing forum accounts, and `mcpbb user <name> --sso microsoft:<login>` assigns a work account to a member in advance. |
 | `MCPBB_MCP_ALLOWED_ORIGINS` | – | Extra browser origins allowed to call `/mcp`. |
 | `MCPBB_CSP` | a strict default | Content-Security-Policy for HTML pages. |
 
@@ -172,7 +173,7 @@ mcpbb serve
 mcpbb import <dump.sql[.gz] | mysql://…> [--prefix punbb_] [--skip-inactive-days N] [--exclude decisions.json] [--replace]
 mcpbb spam-audit | spam-export <file> | spam-apply
 mcpbb create-admin <name> <email> <password>
-mcpbb user <name> [--role admin|moderator|member] [--staff on|off] [--mcp "forum.read forum.write"] [--password …]
+mcpbb user <name> [--role admin|moderator|member] [--staff on|off] [--mcp "forum.read forum.write"] [--password …] [--sso microsoft:<login>]
 mcpbb set <setting> <value>          e.g. mcpbb set registration.open 0
 mcpbb set board.title.de "Mein Forum" a board text in another language
 mcpbb translate forum|category <id> <locale> --name <text> [--description <text>]
