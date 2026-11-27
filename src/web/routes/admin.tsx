@@ -5,8 +5,9 @@ import { banUserAndPurge, listCategories, listForums, saveCategory, saveForum } 
 import { ForumError, isAdmin, isMod, type Ctx, type Role, type User } from "../../forum/types.js";
 import { adminUpdateUser, getUser, listUsers, MCP_SCOPES } from "../../forum/users.js";
 import { postPath, userPath } from "../../forum/urls.js";
-import { SUPPORTED_LOCALES } from "../../lib/i18n.js";
-import { SETTING_DEFAULTS, type SettingKey } from "../../lib/settings.js";
+import { LANG_NAMES, SUPPORTED_LOCALES } from "../../lib/i18n.js";
+import { parseTexts, type Texts } from "../../forum/l10n.js";
+import { LOCALIZED_SETTINGS, SETTING_DEFAULTS, type SettingKey } from "../../lib/settings.js";
 import { applySpamDecisions } from "../../lib/spam.js";
 import { clampInt } from "../../lib/util.js";
 import type { AppEnv, C } from "../env.js";
@@ -14,7 +15,6 @@ import { Hidden, Pager, Time } from "../layout.js";
 import { Avatar, Icon } from "../icons.js";
 import { SettingsSection } from "../components.js";
 
-const LANG_NAMES: Record<string, string> = { en: "English", cs: "Čeština" };
 import type { Child } from "hono/jsx";
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
@@ -58,9 +58,13 @@ export function adminRoutes(ctx: Ctx) {
   });
 
   // ------------------------------------------------------------------ settings
+  /** interface languages other than the board's own — the ones board texts can be translated into */
+  const otherLocales = () => SUPPORTED_LOCALES.filter((l) => l !== ctx.settings.get("board.locale"));
+
   app.get("/admin", (c) => {
     const t = c.var.t;
     const s = ctx.settings.all();
+    const others = otherLocales();
     return c.var.render(t("admin.title"), (
       <AdminShell c={c} on="/admin">
         <form method="post" action="/admin" class="settings">
@@ -74,6 +78,16 @@ export function adminRoutes(ctx: Ctx) {
               </label>
               <label class="field"><span class="label">{t("admin.announcement")}</span><textarea name="board.announcement" rows={2}>{s["board.announcement"]}</textarea></label>
               <label class="field"><span class="label">{t("admin.footer_note")}</span><textarea name="board.footer_note" rows={2}>{s["board.footer_note"]}</textarea></label>
+              {others.map((l) => (
+                <details class="tr-box">
+                  <summary>{t("admin.translation_in", { lang: LANG_NAMES[l] ?? l })}{LOCALIZED_SETTINGS.some((k) => ctx.settings.translation(k, l)) ? "" : ` · ${t("admin.translation_none")}`}</summary>
+                  <label class="field"><span class="label">{t("admin.board_title")}</span><input class="input" name={`board.title.${l}`} value={ctx.settings.translation("board.title", l)} placeholder={s["board.title"]} lang={l} /></label>
+                  <label class="field"><span class="label">{t("admin.board_description")}</span><input class="input" name={`board.description.${l}`} value={ctx.settings.translation("board.description", l)} placeholder={s["board.description"]} lang={l} /></label>
+                  <label class="field"><span class="label">{t("admin.announcement")}</span><textarea name={`board.announcement.${l}`} rows={2} placeholder={s["board.announcement"]} lang={l}>{ctx.settings.translation("board.announcement", l)}</textarea></label>
+                  <label class="field"><span class="label">{t("admin.footer_note")}</span><textarea name={`board.footer_note.${l}`} rows={2} placeholder={s["board.footer_note"]} lang={l}>{ctx.settings.translation("board.footer_note", l)}</textarea></label>
+                </details>
+              ))}
+              {others.length > 0 && <p class="muted small">{t("admin.translations_hint")}</p>}
             </div>
           </SettingsSection>
           <SettingsSection title={t("admin.section_members")} desc={t("admin.section_members_desc")}>
@@ -82,6 +96,14 @@ export function adminRoutes(ctx: Ctx) {
               <label class="check"><input type="checkbox" name="moderation.premoderate_posts" value="1" checked={s["moderation.premoderate_posts"] !== "0"} /> {t("admin.premoderate")}</label>
               <label class="field"><span class="label">{t("admin.notify_emails")}</span><input class="input" name="moderation.notify" value={s["moderation.notify"]} /></label>
               <label class="field"><span class="label">{t("admin.edit_window")}</span><input class="input num" name="posts.edit_window_minutes" type="number" min={0} value={s["posts.edit_window_minutes"]} /></label>
+            </div>
+          </SettingsSection>
+          <SettingsSection title={t("admin.section_spam")} desc={t("admin.section_spam_desc")}>
+            <div class="card">
+              <label class="check"><input type="checkbox" name="registration.pow" value="1" checked={s["registration.pow_bits"] !== "0"} /> {t("admin.pow")}</label>
+              <label class="field"><span class="label">{t("admin.spam_score")}</span><input class="input num" name="spam.hold_score" type="number" min={0} max={100} value={s["spam.hold_score"]} /><span class="help">{t("admin.spam_score_help")}</span></label>
+              <label class="field"><span class="label">{t("admin.allow_domains")}</span><textarea name="spam.allow_domains" rows={2} placeholder="example.com">{s["spam.allow_domains"]}</textarea><span class="help">{t("admin.allow_domains_help")}</span></label>
+              <label class="field"><span class="label">{t("admin.blocked_domains")}</span><textarea name="registration.blocked_domains" rows={2} placeholder="example.com, example.org">{s["registration.blocked_domains"]}</textarea><span class="help">{t("admin.blocked_domains_help")}</span></label>
               <div class="card-foot"><button class="btn btn-primary">{t("admin.save")}</button></div>
             </div>
           </SettingsSection>
@@ -92,22 +114,49 @@ export function adminRoutes(ctx: Ctx) {
 
   app.post("/admin", async (c) => {
     const body = await c.req.parseBody();
-    const text: SettingKey[] = ["board.title", "board.description", "board.announcement", "board.footer_note", "moderation.notify"];
+    const text: SettingKey[] = ["board.title", "board.description", "board.announcement", "board.footer_note", "moderation.notify", "registration.blocked_domains", "spam.allow_domains"];
     for (const k of text) ctx.settings.set(k, str(body[k]).trim());
+    for (const l of otherLocales()) for (const k of LOCALIZED_SETTINGS) if (`${k}.${l}` in body) ctx.settings.setTranslation(k, l, str(body[`${k}.${l}`]).trim());
     const loc = str(body["board.locale"]);
     if (SUPPORTED_LOCALES.includes(loc)) ctx.settings.set("board.locale", loc);
     ctx.settings.set("registration.open", str(body["registration.open"]) === "1" ? "1" : "0");
     ctx.settings.set("moderation.premoderate_posts", str(body["moderation.premoderate_posts"]) === "1" ? "1" : "0");
     ctx.settings.set("posts.edit_window_minutes", String(clampInt(str(body["posts.edit_window_minutes"]), 0, 1e6, 0)));
+    ctx.settings.set("spam.hold_score", String(clampInt(str(body["spam.hold_score"]), 0, 100, 50)));
+    const powOn = str(body["registration.pow"]) === "1";
+    if (powOn !== (ctx.settings.int("registration.pow_bits") > 0)) ctx.settings.set("registration.pow_bits", powOn ? SETTING_DEFAULTS["registration.pow_bits"] : "0");
     if (!ctx.settings.get("board.title")) ctx.settings.set("board.title", SETTING_DEFAULTS["board.title"]);
     return c.redirect("/admin?notice=profile.saved");
   });
 
+  /** i18n.<locale>.name / i18n.<locale>.description fields of the forum and category forms */
+  const textsFromForm = (b: Record<string, unknown>, table: "forums" | "categories"): Texts => {
+    // translations into languages not offered in the form (e.g. the board's own) are kept
+    const id = Number(str(b.id)) || 0;
+    const out: Texts = id ? parseTexts(ctx.db.value<string>(`SELECT i18n FROM ${table} WHERE id = ?`, id)) : {};
+    for (const l of otherLocales()) out[l] = { name: str(b[`i18n.${l}.name`]), description: str(b[`i18n.${l}.description`]) };
+    return out;
+  };
+
   // ------------------------------------------------------------------ forums
   app.get("/admin/forums", (c) => {
     const t = c.var.t;
-    const cats = ctx.db.all<{ id: number; name: string; position: number }>("SELECT * FROM categories ORDER BY position, id");
+    const cats = ctx.db.all<{ id: number; name: string; position: number; i18n: string }>("SELECT * FROM categories ORDER BY position, id");
     const forums = listForums(ctx);
+    const others = otherLocales();
+    const forumTexts = new Map(ctx.db.all<{ id: number; i18n: string }>("SELECT id, i18n FROM forums").map((r) => [r.id, parseTexts(r.i18n)]));
+    const TrBox = ({ texts, description }: { texts: Texts; description: boolean }) => others.length === 0 ? null : (
+      <details class="tr-box">
+        <summary>{t("admin.translations")}{` · ${others.filter((l) => texts[l]?.name).map((l) => l.toUpperCase()).join(" ") || t("admin.translation_none")}`}</summary>
+        {others.map((l) => (
+          <div class="tr-row">
+            <span class="tr-lang" title={LANG_NAMES[l]}>{l.toUpperCase()}</span>
+            <input name={`i18n.${l}.name`} value={texts[l]?.name ?? ""} placeholder={t("admin.name_in", { lang: LANG_NAMES[l] ?? l })} lang={l} />
+            {description && <input name={`i18n.${l}.description`} value={texts[l]?.description ?? ""} placeholder={t("admin.description_in", { lang: LANG_NAMES[l] ?? l })} class="grow" lang={l} />}
+          </div>
+        ))}
+      </details>
+    );
     const CatSelect = ({ sel }: { sel: number | null }) => (
       <select name="category_id">
         <option value="">—</option>
@@ -123,6 +172,7 @@ export function adminRoutes(ctx: Ctx) {
               <Hidden c={c} /><input type="hidden" name="id" value={String(k.id)} />
               <input name="name" value={k.name} required /> <input name="position" type="number" value={String(k.position)} class="num" title={t("admin.position")} />
               <button class="btn btn-secondary btn-sm">{t("admin.save")}</button>
+              <TrBox texts={parseTexts(k.i18n)} description={false} />
             </form>
           ))}
           <form method="post" action="/admin/categories" class="row-form">
@@ -143,6 +193,7 @@ export function adminRoutes(ctx: Ctx) {
               <input name="description" value={f?.description ?? ""} placeholder={t("admin.description")} class="grow" />
               <label class="small"><input type="checkbox" name="locked" value="1" checked={!!f?.locked} /> {t("admin.locked")}</label>
               <button class={`btn btn-sm ${f ? "btn-secondary" : "btn-primary"}`}>{f ? t("admin.save") : t("admin.new_forum")}</button>
+              {f && <TrBox texts={forumTexts.get(f.id) ?? {}} description />}
             </form>
           ))}
         </section>
@@ -152,7 +203,7 @@ export function adminRoutes(ctx: Ctx) {
 
   app.post("/admin/categories", async (c) => {
     const b = await c.req.parseBody();
-    saveCategory(ctx, c.var.user!, { id: Number(str(b.id)) || undefined, name: str(b.name), position: Number(str(b.position)) || 0 });
+    saveCategory(ctx, c.var.user!, { id: Number(str(b.id)) || undefined, name: str(b.name), position: Number(str(b.position)) || 0, i18n: textsFromForm(b, "categories") });
     return c.redirect("/admin/forums?notice=profile.saved");
   });
 
@@ -160,7 +211,7 @@ export function adminRoutes(ctx: Ctx) {
     const b = await c.req.parseBody();
     saveForum(ctx, c.var.user!, {
       id: Number(str(b.id)) || undefined, categoryId: Number(str(b.category_id)) || null, name: str(b.name),
-      description: str(b.description), position: Number(str(b.position)) || 0, locked: str(b.locked) === "1",
+      description: str(b.description), position: Number(str(b.position)) || 0, locked: str(b.locked) === "1", i18n: textsFromForm(b, "forums"),
     });
     return c.redirect("/admin/forums?notice=profile.saved");
   });
@@ -239,7 +290,7 @@ export function adminRoutes(ctx: Ctx) {
           <div class="actions"><button class="btn btn-primary">{t("admin.save")}</button></div>
         </form>
         {u.status !== "banned" && u.id !== c.var.user!.id && (
-          <form method="post" action={`/admin/users/${u.id}/purge`} class="card js-confirm" data-confirm={t("admin.ban_purge") + "?"}>
+          <form method="post" action={`/admin/users/${u.id}/purge`} class="card js-confirm" data-confirm={t("admin.ban_purge_confirm")}>
             <Hidden c={c} />
             <button class="btn btn-danger">{t("admin.ban_purge")}</button>
           </form>

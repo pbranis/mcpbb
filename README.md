@@ -18,6 +18,14 @@ such as Claude can read and moderate the forum over MCP with OAuth.
 - **Spam cleanup built in.** After an import, the spam audit scores every user
   and post with explainable reasons. A moderator reviews the candidates and
   nothing is deleted without confirmation. New spam is kept out by:
+  - a short proof of work on the registration form (a fraction of a second in
+    the browser), which stops bots that don't run JavaScript,
+  - refusing throwaway mailboxes (built-in list plus your own domains) and
+    requiring a verified e-mail address,
+  - a spam filter on posts by members who are not trusted yet: links, spam
+    phrases, SEO anchors and cheap domains are scored. Suspicious posts wait in
+    a separate list without e-mailing anyone, and one click removes them all
+    and bans their authors,
   - pre-moderating each new member's first post,
   - a honeypot and a server-side timing check on forms,
   - rate limits,
@@ -37,7 +45,9 @@ such as Claude can read and moderate the forum over MCP with OAuth.
   - Atom feeds and a sitemap;
   - "sign in with Google / Microsoft" (OpenID Connect), password reset, email
     verification;
-  - an English and Czech UI;
+  - the interface in English, Czech, German, Spanish and French, chosen from
+    the browser or a menu; forum names, descriptions and the board texts can
+    be translated too, and `?lang=de` on any link selects the language;
   - moderation queue, reports, an admin panel and a dark mode;
   - it works without JavaScript.
 
@@ -111,7 +121,7 @@ registration and moderation are edited in the admin panel.
 | `MCPBB_HOST` / `MCPBB_PORT` | `127.0.0.1` / `3000` | Where to listen. |
 | `MCPBB_DATA_DIR` | `./data` | Holds the database `forum.db`, `uploads/` and `secret.key`. |
 | `MCPBB_TRUST_PROXY` | `0` | Number of reverse proxies in front of mcpBB that append to `X-Forwarded-For` (usually `1` behind nginx). The client IP is taken from that end of the header, never from the client-supplied part. |
-| `MCPBB_THEME_DIR` | – | Your look: `theme.css`, `header.html`, `footer.html`, `head.html`, plus assets served at `/theme/…`. |
+| `MCPBB_THEME_DIR` | – | Your look: `theme.css`, `brand.html`, `nav.html`, `header.html`, `footer.html`, `head.html`, plus assets served at `/theme/…`. The HTML parts may come per language, e.g. `nav.cs.html`. |
 | `MCPBB_NOINDEX` | off | Ask search engines not to index (staging). |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE` | – | Outgoing mail. |
 | `MCPBB_MAIL_FROM` | `SMTP_USER` | Sender address. |
@@ -164,6 +174,8 @@ mcpbb spam-audit | spam-export <file> | spam-apply
 mcpbb create-admin <name> <email> <password>
 mcpbb user <name> [--role admin|moderator|member] [--staff on|off] [--mcp "forum.read forum.write"] [--password …]
 mcpbb set <setting> <value>          e.g. mcpbb set registration.open 0
+mcpbb set board.title.de "Mein Forum" a board text in another language
+mcpbb translate forum|category <id> <locale> --name <text> [--description <text>]
 mcpbb reindex
 mcpbb backup <file.db>               consistent copy while the forum is running
 mcpbb mail-test <address>

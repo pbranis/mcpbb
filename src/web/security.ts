@@ -7,7 +7,8 @@
  * - Bot check: a hidden honeypot field plus a signed timestamp; the server
  *   decides whether the form was filled too fast (not the visitor's clock).
  */
-import { createHmac } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { limiter } from "../lib/ratelimit.js";
 import type { Context } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { now } from "../db/index.js";
@@ -136,6 +137,30 @@ export function checkFormStamp(ctx: Ctx, body: Record<string, unknown>, minSecon
   const age = (Date.now() - Number(t)) / 1000;
   if (age < minSeconds) return "fast";
   if (age > 2 * 86400) return "bot";
+  return "ok";
+}
+
+// ---------------------------------------------------------------------------
+// Proof of work on the registration form. The browser looks for a nonce so that
+// SHA-256("<challenge>:<nonce>") starts with `bits` zero bits — about 2^bits
+// hashes, a fraction of a second in public/app.js — so bots that do not run
+// JavaScript cannot register. The challenge is signed, expires and works once.
+// ---------------------------------------------------------------------------
+export function powChallenge(ctx: Ctx): string {
+  const head = `${Date.now()}.${randomBytes(8).toString("hex")}`;
+  return `${head}.${hmac(ctx, `pow:${head}`).slice(0, 16)}`;
+}
+
+export function checkPow(ctx: Ctx, challenge: string, nonce: string, bits: number): "ok" | "missing" | "bad" {
+  if (bits <= 0) return "ok";
+  if (!challenge || !nonce) return "missing";
+  const [t, r, sig] = challenge.split(".");
+  if (!t || !r || !sig || !safeEqual(sig, hmac(ctx, `pow:${t}.${r}`).slice(0, 16))) return "bad";
+  const age = Date.now() - Number(t);
+  if (!(age >= 0 && age < 6 * 3600_000) || !/^\d{1,12}$/.test(nonce)) return "bad";
+  const head = createHash("sha256").update(`${challenge}:${nonce}`).digest().readUInt32BE(0);
+  if (head >= 2 ** (32 - Math.min(bits, 31))) return "bad";
+  if (!limiter.hit(`pow:${r}`, 1, 6 * 3600)) return "bad"; // used already
   return "ok";
 }
 

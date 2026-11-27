@@ -75,6 +75,8 @@ export interface Post {
   status: "visible" | "pending" | "deleted" | "spam";
   via: string;
   ip: string | null;
+  /** why the spam filter held the post (JSON array), null otherwise */
+  spam_reasons?: string | null;
 }
 
 export interface Ctx {

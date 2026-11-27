@@ -274,4 +274,10 @@ CREATE TABLE api_tokens (
   revoked_at   INTEGER
 );
 `,
+  // 2: translations of board texts; spam filter verdicts on posts
+  `
+ALTER TABLE categories ADD COLUMN i18n TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE forums ADD COLUMN i18n TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE posts ADD COLUMN spam_reasons TEXT;
+`,
 ];

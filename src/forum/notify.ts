@@ -3,6 +3,7 @@
  * for approval and on reports. Unsubscribe links are signed, so they work
  * without logging in.
  */
+import { Labels } from "./l10n.js";
 import { createHmac } from "node:crypto";
 import { excerpt } from "../lib/markdown.js";
 import { t } from "../lib/i18n.js";
@@ -57,8 +58,8 @@ export function notifyNewPost(ctx: Ctx, topic: Topic, post: Post, isNewTopic: bo
       const unsub = unsubscribeUrl(ctx, "f", u.id, forum.id);
       ctx.mail.enqueue({
         to: u.email!,
-        subject: t(loc, "mail.topic_subject", { forum: forum.name, subject: topic.subject }),
-        text: `${t(loc, "mail.topic_body", { author: post.author_name, subject: topic.subject, forum: forum.name, excerpt: text, url })}\n\n-- \n${t(loc, "mail.unsubscribe", { url: unsub })}`,
+        subject: t(loc, "mail.topic_subject", { forum: new Labels(ctx, loc).forumName(forum), subject: topic.subject }),
+        text: `${t(loc, "mail.topic_body", { author: post.author_name, subject: topic.subject, forum: new Labels(ctx, loc).forumName(forum), excerpt: text, url })}\n\n-- \n${t(loc, "mail.unsubscribe", { url: unsub })}`,
         headers: { "List-Unsubscribe": `<${unsub}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
       });
     }

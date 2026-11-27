@@ -4,10 +4,17 @@
  */
 import { en } from "../locales/en.js";
 import { cs } from "../locales/cs.js";
+import { de } from "../locales/de.js";
+import { es } from "../locales/es.js";
+import { fr } from "../locales/fr.js";
 
 export type Dict = Record<keyof typeof en, string>;
-const LOCALES: Record<string, Partial<Dict>> = { en, cs };
+const LOCALES: Record<string, Partial<Dict>> = { en, cs, de, es, fr };
 export const SUPPORTED_LOCALES = Object.keys(LOCALES);
+/** Each language's name in that language, for language pickers. */
+export const LANG_NAMES: Record<string, string> = { en: "English", cs: "Čeština", de: "Deutsch", es: "Español", fr: "Français" };
+/** Region used for date formats. */
+const DATE_LOCALE: Record<string, string> = { en: "en-GB", cs: "cs-CZ", de: "de-DE", es: "es-ES", fr: "fr-FR" };
 export type MsgKey = keyof typeof en;
 
 const lookup = (locale: string, key: string): string | undefined => (LOCALES[locale] as any)?.[key] ?? (en as any)[key];
@@ -36,7 +43,7 @@ export const translator = (locale: string): T => (key, params) => t(locale, key,
 
 export function formatDate(locale: string, ts: number, withTime = true): string {
   const d = new Date(ts * 1000);
-  return new Intl.DateTimeFormat(locale === "cs" ? "cs-CZ" : "en-GB", {
+  return new Intl.DateTimeFormat(DATE_LOCALE[locale] ?? "en-GB", {
     year: "numeric", month: "short", day: "numeric",
     ...(withTime ? { hour: "2-digit", minute: "2-digit" } : {}),
     timeZone: "UTC",

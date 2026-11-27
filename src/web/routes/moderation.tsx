@@ -21,8 +21,13 @@ export function moderationRoutes(ctx: Ctx) {
 
   app.get("/moderation", (c) => {
     const t = c.var.t;
-    const queue = moderationQueue(ctx, c.var.user);
+    const all = moderationQueue(ctx, c.var.user);
+    const queue = all.filter((p) => !p.spam_reasons);
+    const caught = all.filter((p) => p.spam_reasons);
     const reports = listReports(ctx, c.var.user, true) as any[];
+    const reasons = (json: string | null | undefined): string[] => {
+      try { return JSON.parse(json ?? "[]"); } catch { return []; }
+    };
     return c.var.render(t("mod.title"), (
       <>
         <PageHead title={t("mod.title")} sub={t("mod.sub")} />
@@ -53,6 +58,35 @@ export function moderationRoutes(ctx: Ctx) {
             ))}
           </div>
         </section>
+        {caught.length > 0 && (
+          <section class="section">
+            <div class="section-head">
+              <h2 class="section-title">{t("mod.caught")} <span class="count-pill">{caught.length}</span></h2>
+              <form method="post" action="/moderation/caught/purge" class="js-confirm" data-confirm={t("mod.caught_purge_confirm", { n: caught.length })}>
+                <Hidden c={c} /><button class="btn btn-secondary btn-sm danger-text"><Icon name="trash" />{t("mod.caught_purge")}</button>
+              </form>
+            </div>
+            <p class="muted small">{t("mod.caught_sub")}</p>
+            <div class="mod-list">
+              {caught.map((p) => (
+                <details class="mod-item mod-caught" id={`p${p.id}`}>
+                  <summary class="mod-item-head">
+                    <Avatar name={p.author_name} size={28} />
+                    <div class="grow">
+                      <div class="post-who"><UserLink id={p.user_id} name={p.author_name} /><span class="muted small">{p.subject} · <Time c={c} ts={p.created_at} />{p.ip && <> · {p.ip}</>}</span></div>
+                      <div class="muted small">{reasons(p.spam_reasons).join(" · ")}</div>
+                    </div>
+                  </summary>
+                  <div class="prose"><Html html={p.html} /></div>
+                  <footer class="mod-actions">
+                    <form method="post" action={`/moderation/post/${p.id}/spam`}><Hidden c={c} /><button class="btn btn-secondary btn-sm danger-text"><Icon name="x" />{t("post.spam")}</button></form>
+                    <form method="post" action={`/moderation/post/${p.id}/approve`}><Hidden c={c} /><button class="btn btn-ghost btn-sm"><Icon name="check" />{t("mod.not_spam")}</button></form>
+                  </footer>
+                </details>
+              ))}
+            </div>
+          </section>
+        )}
         <section class="section">
           <div class="section-head"><h2 class="section-title">{t("mod.reports")} <span class="count-pill">{reports.length}</span></h2></div>
           {reports.length === 0 && <Empty icon="flag">{t("mod.reports_empty")}</Empty>}
@@ -104,6 +138,17 @@ export function moderationRoutes(ctx: Ctx) {
     restorePost(ctx, c.var.user, "web", id);
     getPost(ctx, c.var.user, id);
     return c.redirect(postPath(id));
+  });
+  app.post("/moderation/caught/purge", (c) => {
+    // everything the spam filter holds: reject as spam, ban the authors and remove their other posts
+    for (const p of moderationQueue(ctx, c.var.user).filter((p) => p.spam_reasons)) {
+      try {
+        rejectPost(ctx, c.var.user, "web", p.id, { spam: true, banAuthor: true });
+      } catch (e) {
+        if (!(e instanceof ForumError)) throw e; // already gone with an earlier author's purge
+      }
+    }
+    return c.redirect("/moderation");
   });
   app.post("/moderation/report/:id/resolve", (c) => {
     resolveReport(ctx, c.var.user, "web", Number(c.req.param("id")));

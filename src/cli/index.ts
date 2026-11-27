@@ -11,7 +11,10 @@
  *                     [--password <pw>] [--title <text>] [--trusted on|off]
  *   mcpbb create-admin <name> <email> <password>
  *   mcpbb reset-link <name>              print a one-time password reset link (valid 2 hours)
- *   mcpbb set <setting.key> <value>     e.g. mcpbb set board.title "My forum"
+ *   mcpbb set <setting.key> <value>     e.g. mcpbb set board.title "My forum"; translations of board
+ *                                       texts as <key>.<locale>: mcpbb set board.title.cs "Moje fórum"
+ *   mcpbb translate forum|category <id> <locale> --name <text> [--description <text>]
+ *                                       forum or category name in another interface language ("" removes)
  *   mcpbb reindex                       rebuild counters and the search index
  *   mcpbb backup <file.db>              consistent copy of the database (VACUUM INTO), safe while serving
  *   mcpbb mail-test <address>
@@ -21,7 +24,9 @@ import { loadConfig } from "../config.js";
 import { createContext, startServer } from "../main.js";
 import { refreshForum, refreshTopic, refreshUser, indexPost } from "../forum/content.js";
 import { createUser, getUserByName, MCP_SCOPES, setPassword } from "../forum/users.js";
-import { SETTING_DEFAULTS, type SettingKey } from "../lib/settings.js";
+import { LOCALIZED_SETTINGS, SETTING_DEFAULTS, type LocalizedSetting, type SettingKey } from "../lib/settings.js";
+import { SUPPORTED_LOCALES } from "../lib/i18n.js";
+import { cleanTexts, parseTexts } from "../forum/l10n.js";
 import { applySpamDecisions, exportDecisions, spamAudit } from "../lib/spam.js";
 import { importForum } from "./import/punbb.js";
 
@@ -143,10 +148,33 @@ async function main() {
 
     case "set": {
       const [key, ...value] = pos;
+      const tr = key?.match(/^(.+)\.([a-z]{2})$/);
+      if (tr && (LOCALIZED_SETTINGS as readonly string[]).includes(tr[1]) && SUPPORTED_LOCALES.includes(tr[2])) {
+        const ctx = createContext();
+        ctx.settings.setTranslation(tr[1] as LocalizedSetting, tr[2], value.join(" ").trim());
+        console.log(`${key} = ${ctx.settings.translation(tr[1] as LocalizedSetting, tr[2])}`);
+        return;
+      }
       if (!key || !(key in SETTING_DEFAULTS)) throw new Error(`unknown setting; one of: ${Object.keys(SETTING_DEFAULTS).join(", ")}`);
       const ctx = createContext();
       ctx.settings.set(key as SettingKey, value.join(" "));
       console.log(`${key} = ${ctx.settings.get(key as SettingKey)}`);
+      return;
+    }
+
+    case "translate": {
+      const [kind, idArg, locale] = pos;
+      const table = kind === "forum" ? "forums" : kind === "category" ? "categories" : null;
+      if (!table || !idArg || !locale || !SUPPORTED_LOCALES.includes(locale) || opts.name === undefined) {
+        throw new Error(`usage: mcpbb translate forum|category <id> <${SUPPORTED_LOCALES.join("|")}> --name <text> [--description <text>]`);
+      }
+      const ctx = createContext();
+      const row = ctx.db.get<{ id: number; i18n: string }>(`SELECT id, i18n FROM ${table} WHERE id = ?`, Number(idArg));
+      if (!row) throw new Error(`no ${kind} ${idArg}`);
+      const texts = parseTexts(row.i18n);
+      texts[locale] = { name: opts.name === "1" ? "" : opts.name, description: opts.description ?? texts[locale]?.description ?? "" };
+      ctx.db.run(`UPDATE ${table} SET i18n = ? WHERE id = ?`, JSON.stringify(cleanTexts(texts)), row.id);
+      console.log(`${kind} ${row.id} [${locale}]`, JSON.stringify(cleanTexts(texts)[locale] ?? {}));
       return;
     }
 

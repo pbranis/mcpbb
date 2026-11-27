@@ -2,9 +2,8 @@ import type { Child } from "hono/jsx";
 import { raw } from "hono/html";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { formatDate, relativeTime, SUPPORTED_LOCALES } from "../lib/i18n.js";
+import { formatDate, LANG_NAMES, relativeTime, SUPPORTED_LOCALES } from "../lib/i18n.js";
 
-const LANG_NAMES: Record<string, string> = { en: "English", cs: "Čeština" };
 import { renderMarkdown } from "../lib/markdown.js";
 import { isAdmin, isMod, type Ctx, type User } from "../forum/types.js";
 import { userPath } from "../forum/urls.js";
@@ -18,6 +17,8 @@ import { Avatar, hueOf, Icon } from "./icons.js";
 //   nav.html     extra links at the end of the main navigation
 //   head.html    extra tags in <head>
 //   header.html  above the header, footer.html  inside the footer
+// brand, nav, header and footer may have a variant per interface language,
+// e.g. nav.cs.html, used instead of nav.html for Czech pages.
 // Read once and re-read when they change.
 // ---------------------------------------------------------------------------
 const themeCache = new Map<string, { mtime: number; text: string }>();
@@ -33,24 +34,29 @@ export function themeFile(ctx: Ctx, name: string): string | null {
   return text;
 }
 
+/** A theme partial in the page language (name.<locale>.html), else name.html. */
+function themePart(ctx: Ctx, name: string, locale: string): string | null {
+  return themeFile(ctx, `${name}.${locale}.html`) ?? themeFile(ctx, `${name}.html`);
+}
+
 const ASSET_VERSION = Date.now().toString(36);
 
 export function Layout(props: { ctx: Ctx; c: C; title: string; children: Child; noindex?: boolean; layout?: "app" | "plain" }) {
   const { ctx, c } = props;
   const t = c.var.t;
   const user = c.var.user;
-  const board = ctx.settings.get("board.title");
-  const announcement = ctx.settings.get("board.announcement").trim();
-  const footerNote = ctx.settings.get("board.footer_note").trim();
+  const board = c.var.lx.board("board.title");
+  const announcement = c.var.lx.board("board.announcement").trim();
+  const footerNote = c.var.lx.board("board.footer_note").trim();
   const pageTitle = props.title && props.title !== board ? `${props.title} · ${board}` : board;
   const themeCss = ctx.config.themeDir && existsSync(join(ctx.config.themeDir, "theme.css"));
-  const brand = themeFile(ctx, "brand.html");
-  const extraNav = themeFile(ctx, "nav.html");
+  const brand = themePart(ctx, "brand", c.var.locale);
+  const extraNav = themePart(ctx, "nav", c.var.locale);
   const head = themeFile(ctx, "head.html");
-  const header = themeFile(ctx, "header.html");
-  const footer = themeFile(ctx, "footer.html");
+  const header = themePart(ctx, "header", c.var.locale);
+  const footer = themePart(ctx, "footer", c.var.locale);
   const modCount = isMod(user)
-    ? (ctx.db.value<number>("SELECT COUNT(*) FROM posts WHERE status = 'pending'") ?? 0) +
+    ? (ctx.db.value<number>("SELECT COUNT(*) FROM posts WHERE status = 'pending' AND spam_reasons IS NULL") ?? 0) +
       (ctx.db.value<number>("SELECT COUNT(*) FROM reports WHERE resolved_at IS NULL") ?? 0)
     : 0;
   const url = new URL(c.req.url);
@@ -72,7 +78,7 @@ export function Layout(props: { ctx: Ctx; c: C; title: string; children: Child; 
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <title>{pageTitle}</title>
-        <meta name="description" content={ctx.settings.get("board.description")} />
+        <meta name="description" content={c.var.lx.board("board.description")} />
         <meta name="color-scheme" content="light dark" />
         {(props.noindex || ctx.config.noindex) && <meta name="robots" content="noindex, nofollow" />}
         <link rel="icon" href="/favicon.ico" />
@@ -103,11 +109,18 @@ export function Layout(props: { ctx: Ctx; c: C; title: string; children: Child; 
               <kbd aria-hidden="true">/</kbd>
             </form>
             <div class="topbar-actions">
-              <nav class="lang" aria-label={t("profile.language")}>
-                {SUPPORTED_LOCALES.map((l) => (
-                  <a href={`/lang/${l}?next=${encodeURIComponent(path + url.search)}`} class={l === c.var.locale ? "on" : undefined} hreflang={l} lang={l} title={LANG_NAMES[l] ?? l}>{l.toUpperCase()}</a>
-                ))}
-              </nav>
+              <details class="lang-menu">
+                <summary aria-label={`${t("profile.language")}: ${LANG_NAMES[c.var.locale] ?? c.var.locale}`} title={t("profile.language")}>
+                  <Icon name="globe" size={16} /><span>{c.var.locale.toUpperCase()}</span>
+                </summary>
+                <nav class="menu" aria-label={t("profile.language")}>
+                  {SUPPORTED_LOCALES.map((l) => (
+                    <a href={`/lang/${l}?next=${encodeURIComponent(path + url.search)}`} hreflang={l} lang={l} aria-current={l === c.var.locale ? "true" : undefined}>
+                      {LANG_NAMES[l] ?? l}{l === c.var.locale && <Icon name="check" class="menu-check" />}
+                    </a>
+                  ))}
+                </nav>
+              </details>
               {isMod(user) && (
                 <a class="icon-btn" href="/moderation" title={t("nav.moderation")} aria-label={t("nav.moderation")}>
                   <Icon name="inbox" size={18} />
@@ -160,7 +173,7 @@ export function Layout(props: { ctx: Ctx; c: C; title: string; children: Child; 
                   <div class="side-title">{t("nav.index")}</div>
                   {forums.map((f) => (
                     <a href={`/forum/${f.id}/${f.slug}`} class={currentForum === f.id ? "on" : undefined}>
-                      <span class="cat-square" style={`--h:${hueOf(f.name)}`} aria-hidden="true"></span>{f.name}
+                      <span class="cat-square" style={`--h:${hueOf(f.name)}`} aria-hidden="true"></span>{c.var.lx.forumName(f)}
                     </a>
                   ))}
                 </nav>

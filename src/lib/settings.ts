@@ -18,7 +18,19 @@ export const SETTING_DEFAULTS = {
   "topics.per_page": "30",
   "posts.edit_window_minutes": "0",
   "flood.seconds": "30",
+  /** spam filter: posts by members who are not trusted yet scoring at least this are held as spam (0 = off) */
+  "spam.hold_score": "50",
+  /** link hosts that never count as spam (besides the board's own and the built-in scholarly/code/file hosts) */
+  "spam.allow_domains": "",
+  /** extra e-mail domains refused at registration, comma or space separated */
+  "registration.blocked_domains": "",
+  /** proof of work on the registration form, in bits (0 = off); 17 ≈ a fraction of a second in a browser */
+  "registration.pow_bits": "17",
 } as const;
+
+/** Board texts that may have a translation per interface language, stored as "<key>.<locale>". */
+export const LOCALIZED_SETTINGS = ["board.title", "board.description", "board.announcement", "board.footer_note"] as const;
+export type LocalizedSetting = (typeof LOCALIZED_SETTINGS)[number];
 
 export type SettingKey = keyof typeof SETTING_DEFAULTS;
 
@@ -49,6 +61,24 @@ export class Settings {
   set(key: SettingKey, value: string): void {
     this.db.run("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value);
     this.cache = null;
+  }
+
+  /** Translation of a board text, "" when there is none. */
+  translation(key: LocalizedSetting, locale: string): string {
+    return this.load().get(`${key}.${locale}`) ?? "";
+  }
+
+  /** Sets (or with an empty value removes) the translation of a board text. */
+  setTranslation(key: LocalizedSetting, locale: string, value: string): void {
+    const k = `${key}.${locale}`;
+    if (value) this.db.run("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", k, value);
+    else this.db.run("DELETE FROM settings WHERE key = ?", k);
+    this.cache = null;
+  }
+
+  /** The board text in the given language: its translation, or the original. */
+  localized(key: LocalizedSetting, locale: string): string {
+    return (locale !== this.get("board.locale") && this.translation(key, locale)) || this.get(key);
   }
 
   all(): Record<SettingKey, string> {

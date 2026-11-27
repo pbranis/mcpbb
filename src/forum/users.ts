@@ -1,4 +1,5 @@
 import { now } from "../db/index.js";
+import { isDisposable } from "../lib/disposable.js";
 import { hashPassword, verifyPassword, verifyPasswordAsync } from "../lib/password.js";
 import { EMAIL_RE, USERNAME_RE } from "../lib/util.js";
 import { audit } from "./audit.js";
@@ -59,6 +60,7 @@ export function validateEmail(ctx: Ctx, email: string, exceptUserId?: number): s
   const other = getUserByEmail(ctx, e);
   if (other && other.id !== exceptUserId) throw new ForumError("conflict", "email_taken");
   if (isBanned(ctx, "email", e)) throw new ForumError("forbidden", "email_banned");
+  if (isDisposable(e, ctx.settings.get("registration.blocked_domains").split(/[\s,;]+/))) throw new ForumError("invalid", "email_disposable");
   return e;
 }
 

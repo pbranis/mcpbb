@@ -2,6 +2,8 @@
  * Forums, topics and posts: the operations shared by the web UI, MCP and CLI.
  * Every function takes the acting user and checks permissions itself.
  */
+import { scorePost } from "../lib/spam.js";
+import { cleanTexts, type Texts } from "./l10n.js";
 import { now } from "../db/index.js";
 import { plainText, renderMarkdown } from "../lib/markdown.js";
 import { slugify } from "../lib/util.js";
@@ -202,6 +204,24 @@ function needsApproval(ctx: Ctx, actor: User): boolean {
   return ctx.settings.int("moderation.premoderate_posts") > 0;
 }
 
+/**
+ * Spam filter for members who are not trusted yet (lib/spam.ts heuristics: links,
+ * spam phrases, SEO anchors, cheap domains). A post that scores at least
+ * spam.hold_score waits for a moderator — listed apart, without an e-mail —
+ * and its author sees the usual "awaiting approval". Returns the reasons, or null.
+ */
+export function spamVerdict(ctx: Ctx, actor: User, subject: string | null, body: string): string[] | null {
+  if (isMod(actor) || actor.trusted) return null;
+  const limit = ctx.settings.int("spam.hold_score");
+  if (limit <= 0) return null;
+  const allow = ctx.settings.get("spam.allow_domains").split(/[\s,]+/).filter(Boolean);
+  const { score, reasons } = scorePost(
+    { body, subject, authorPosts: actor.num_posts, authorRole: actor.role },
+    { allowDomains: [new URL(ctx.config.publicUrl).hostname, ...allow] },
+  );
+  return score >= limit ? [`score ${score}`, ...reasons] : null;
+}
+
 function cleanSubject(subject: string): string {
   const s = subject.replace(/\s+/g, " ").trim();
   if (s.length < LIMITS.subjectMin) throw new ForumError("invalid", "subject_short");
@@ -297,7 +317,8 @@ export function createTopic(ctx: Ctx, actor: User | null, via: Via, input: NewTo
   floodCheck(ctx, actor, via);
   const subject = cleanSubject(input.subject);
   const body = cleanBody(input.body);
-  const pending = needsApproval(ctx, actor);
+  const held = spamVerdict(ctx, actor, subject, body);
+  const pending = held !== null || needsApproval(ctx, actor);
   const t = now();
   const result = ctx.db.tx(() => {
     const topicId = ctx.db.run(
@@ -305,7 +326,7 @@ export function createTopic(ctx: Ctx, actor: User | null, via: Via, input: NewTo
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       forum.id, subject, slugify(subject), actor.id, actor.username, t, t, actor.username, pending ? "pending" : "visible",
     ).lastInsertRowid;
-    const postId = insertPost(ctx, actor, via, topicId, body, pending, input.ip ?? null, t);
+    const postId = insertPost(ctx, actor, via, topicId, body, pending, input.ip ?? null, t, held);
     attachToPost(ctx, actor, postId, input.attachmentIds ?? []);
     ctx.db.run("UPDATE topics SET first_post_id = ? WHERE id = ?", postId, topicId);
     ctx.db.run("UPDATE users SET last_post_at = ? WHERE id = ?", t, actor.id);
@@ -317,16 +338,16 @@ export function createTopic(ctx: Ctx, actor: User | null, via: Via, input: NewTo
   });
   const topic = ctx.db.get<Topic>("SELECT * FROM topics WHERE id = ?", result.topicId)!;
   const post = ctx.db.get<Post>("SELECT * FROM posts WHERE id = ?", result.postId)!;
-  if (pending) notifyModerators(ctx, "pending", { topic, post });
+  if (pending) { if (!held) notifyModerators(ctx, "pending", { topic, post }); }
   else notifyNewPost(ctx, topic, post, true);
   return { topic, post };
 }
 
-function insertPost(ctx: Ctx, actor: User, via: Via, topicId: number, body: string, pending: boolean, ip: string | null, t: number): number {
+function insertPost(ctx: Ctx, actor: User, via: Via, topicId: number, body: string, pending: boolean, ip: string | null, t: number, held: string[] | null = null): number {
   return ctx.db.run(
-    `INSERT INTO posts (topic_id, user_id, author_name, body, html, created_at, status, via, ip)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    topicId, actor.id, actor.username, body, renderMarkdown(body), t, pending ? "pending" : "visible", via, ip,
+    `INSERT INTO posts (topic_id, user_id, author_name, body, html, created_at, status, via, ip, spam_reasons)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    topicId, actor.id, actor.username, body, renderMarkdown(body), t, pending ? "pending" : "visible", via, ip, held ? JSON.stringify(held) : null,
   ).lastInsertRowid;
 }
 
@@ -344,10 +365,11 @@ export function createReply(ctx: Ctx, actor: User | null, via: Via, input: NewRe
   if (!canReply(topic, forum, actor)) throw new ForumError("forbidden", topic.closed ? "topic_closed" : "forum_locked");
   floodCheck(ctx, actor, via);
   const body = cleanBody(input.body);
-  const pending = needsApproval(ctx, actor) || topic.status === "pending";
+  const held = spamVerdict(ctx, actor, null, body);
+  const pending = held !== null || needsApproval(ctx, actor) || topic.status === "pending";
   const t = now();
   const postId = ctx.db.tx(() => {
-    const id = insertPost(ctx, actor, via, topic.id, body, pending, input.ip ?? null, t);
+    const id = insertPost(ctx, actor, via, topic.id, body, pending, input.ip ?? null, t, held);
     attachToPost(ctx, actor, id, input.attachmentIds ?? []);
     ctx.db.run("UPDATE users SET last_post_at = ? WHERE id = ?", t, actor.id);
     afterChange(ctx, topic.id, [forum.id], [actor.id]);
@@ -359,7 +381,7 @@ export function createReply(ctx: Ctx, actor: User | null, via: Via, input: NewRe
   });
   const post = ctx.db.get<Post>("SELECT * FROM posts WHERE id = ?", postId)!;
   const fresh = ctx.db.get<Topic>("SELECT * FROM topics WHERE id = ?", topic.id)!;
-  if (pending) notifyModerators(ctx, "pending", { topic: fresh, post });
+  if (pending) { if (!held) notifyModerators(ctx, "pending", { topic: fresh, post }); }
   else notifyNewPost(ctx, fresh, post, false);
   return post;
 }
@@ -371,11 +393,18 @@ export function editPost(ctx: Ctx, actor: User | null, via: Via, postId: number,
   if (!canEdit(ctx, post, topic, actor)) throw new ForumError("forbidden", "cannot_edit");
   const body = cleanBody(input.body);
   const subject = input.subject !== undefined && post.id === topic.first_post_id ? cleanSubject(input.subject) : undefined;
+  // an untrusted member editing spam into a post that is already public: hide it until a moderator looks
+  const held = post.user_id === actor.id && post.status === "visible" ? spamVerdict(ctx, actor, subject ?? null, body) : null;
   ctx.db.tx(() => {
     ctx.db.run(
       "UPDATE posts SET body = ?, html = ?, edited_at = ?, edited_by = ? WHERE id = ?",
       body, renderMarkdown(body), now(), actor.username, postId,
     );
+    if (held) {
+      ctx.db.run("UPDATE posts SET status = 'pending', spam_reasons = ? WHERE id = ?", JSON.stringify(held), postId);
+      if (post.id === topic.first_post_id) ctx.db.run("UPDATE topics SET status = 'pending' WHERE id = ?", topic.id);
+      afterChange(ctx, topic.id, [topic.forum_id], [actor.id]);
+    }
     if (subject && subject !== topic.subject) {
       ctx.db.run("UPDATE topics SET subject = ?, slug = ? WHERE id = ?", subject, slugify(subject), topic.id);
     }
@@ -442,7 +471,7 @@ export function approvePost(ctx: Ctx, actor: User | null, via: Via, postId: numb
   const topicBefore = ctx.db.get<Topic>("SELECT * FROM topics WHERE id = ?", post.topic_id)!;
   const isFirst = topicBefore.first_post_id === post.id;
   ctx.db.tx(() => {
-    ctx.db.run("UPDATE posts SET status = 'visible' WHERE id = ?", postId);
+    ctx.db.run("UPDATE posts SET status = 'visible', spam_reasons = NULL WHERE id = ?", postId);
     if (isFirst) {
       ctx.db.run("UPDATE topics SET status = 'visible' WHERE id = ?", post.topic_id);
       // replies that waited only because the topic was pending
@@ -709,32 +738,34 @@ export function userPosts(ctx: Ctx, viewer: User | null, userId: number, limit =
 // Admin: categories and forums
 // ---------------------------------------------------------------------------
 
-export function saveCategory(ctx: Ctx, actor: User, data: { id?: number; name: string; position?: number }): number {
+export function saveCategory(ctx: Ctx, actor: User, data: { id?: number; name: string; position?: number; i18n?: Texts }): number {
   if (actor.role !== "admin") throw new ForumError("forbidden", "forbidden");
   const name = data.name.trim();
   if (!name) throw new ForumError("invalid", "name_empty");
+  const i18n = JSON.stringify(cleanTexts(data.i18n ?? {}));
   if (data.id) {
-    ctx.db.run("UPDATE categories SET name = ?, position = ? WHERE id = ?", name, data.position ?? 0, data.id);
+    ctx.db.run("UPDATE categories SET name = ?, position = ?, i18n = ? WHERE id = ?", name, data.position ?? 0, i18n, data.id);
     return data.id;
   }
-  return ctx.db.run("INSERT INTO categories (name, position) VALUES (?, ?)", name, data.position ?? 0).lastInsertRowid;
+  return ctx.db.run("INSERT INTO categories (name, position, i18n) VALUES (?, ?, ?)", name, data.position ?? 0, i18n).lastInsertRowid;
 }
 
-export function saveForum(ctx: Ctx, actor: User, data: { id?: number; categoryId: number | null; name: string; description: string; position?: number; locked?: boolean }): number {
+export function saveForum(ctx: Ctx, actor: User, data: { id?: number; categoryId: number | null; name: string; description: string; position?: number; locked?: boolean; i18n?: Texts }): number {
   if (actor.role !== "admin") throw new ForumError("forbidden", "forbidden");
   const name = data.name.trim();
   if (!name) throw new ForumError("invalid", "name_empty");
+  const i18n = JSON.stringify(cleanTexts(data.i18n ?? {}));
   if (data.id) {
     ctx.db.run(
-      "UPDATE forums SET category_id = ?, name = ?, slug = ?, description = ?, position = ?, locked = ? WHERE id = ?",
-      data.categoryId, name, slugify(name), data.description.trim(), data.position ?? 0, data.locked ? 1 : 0, data.id,
+      "UPDATE forums SET category_id = ?, name = ?, slug = ?, description = ?, position = ?, locked = ?, i18n = ? WHERE id = ?",
+      data.categoryId, name, slugify(name), data.description.trim(), data.position ?? 0, data.locked ? 1 : 0, i18n, data.id,
     );
     audit(ctx, actor, "web", "forum.update", `forum:${data.id}`);
     return data.id;
   }
   const id = ctx.db.run(
-    "INSERT INTO forums (category_id, name, slug, description, position, locked) VALUES (?, ?, ?, ?, ?, ?)",
-    data.categoryId, name, slugify(name), data.description.trim(), data.position ?? 0, data.locked ? 1 : 0,
+    "INSERT INTO forums (category_id, name, slug, description, position, locked, i18n) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    data.categoryId, name, slugify(name), data.description.trim(), data.position ?? 0, data.locked ? 1 : 0, i18n,
   ).lastInsertRowid;
   audit(ctx, actor, "web", "forum.create", `forum:${id}`);
   return id;

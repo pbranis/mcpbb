@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -63,6 +63,18 @@ export class Browser {
       const t = String(Date.now() - 10_000);
       extra._ts = `${t}.${createHmac("sha256", "test-secret").update(`stamp:${t}`).digest("base64url").slice(0, 16)}`;
     }
+    // registration proof of work: solve it like public/app.js does
+    const powc = page.text.match(/name="_powc" value="([^"]+)"/)?.[1];
+    const bits = Number(page.text.match(/data-bits="(\d+)"/)?.[1] ?? 0);
+    if (powc && bits && !("_pow" in fields)) {
+      extra._powc = powc;
+      extra._pow = solvePow(powc, bits);
+    }
     return this.req("POST", action, { ...extra, ...fields });
   }
+}
+
+export function solvePow(challenge: string, bits: number): string {
+  const limit = 2 ** (32 - bits);
+  for (let n = 0; ; n++) if (createHash("sha256").update(`${challenge}:${n}`).digest().readUInt32BE(0) < limit) return String(n);
 }

@@ -34,8 +34,8 @@ export function publicRoutes(ctx: Ctx) {
       <div class="with-rail">
         <div class="main-col">
           <section class="hero">
-            <h1>{ctx.settings.get("board.title")}</h1>
-            {ctx.settings.get("board.description") && <p class="hero-sub">{ctx.settings.get("board.description")}</p>}
+            <h1>{c.var.lx.board("board.title")}</h1>
+            {c.var.lx.board("board.description") && <p class="hero-sub">{c.var.lx.board("board.description")}</p>}
             <form class="hero-search" action="/search" method="get" role="search">
               <Icon name="search" size={18} />
               <input type="search" name="q" placeholder={t("index.search_hint", { n: compactNumber(c.var.locale, s.posts) })} aria-label={t("search.placeholder")} />
@@ -46,19 +46,19 @@ export function publicRoutes(ctx: Ctx) {
           {cats.length === 0 && <Empty icon="grid">{t("index.no_forums")}</Empty>}
           {cats.map((cat) => (
             <section class="block">
-              <h2 class="block-title">{cat.name || t("nav.index")}</h2>
+              <h2 class="block-title">{(cat.id !== null && cat.name && c.var.lx.categoryName({ id: cat.id, name: cat.name })) || t("nav.index")}</h2>
               <ul class="cat-list">
                 {cat.forums.map((f) => (
                   <li class="cat-row">
                     <span class="cat-square lg" style={`--h:${hueOf(f.name)}`} aria-hidden="true"></span>
                     <div class="cat-main">
-                      <a href={forumPath(f)} class="cat-name stretched">{f.name}</a>
-                      {f.description && <p class="cat-desc">{f.description}</p>}
+                      <a href={forumPath(f)} class="cat-name stretched">{c.var.lx.forumName(f)}</a>
+                      {f.description && <p class="cat-desc">{c.var.lx.forumDescription(f)}</p>}
                       {f.last_post_id && f.last_topic_id && (
                         <p class="cat-latest"><span class="muted">{t("index.latest")}</span> {f.last_topic_subject} <span class="muted">· <Time c={c} ts={f.last_post_at} /></span></p>
                       )}
                     </div>
-                    <div class="cat-count"><strong>{compactNumber(c.var.locale, f.num_topics)}</strong><span>{t("index.topics").toLowerCase()}</span></div>
+                    <div class="cat-count"><strong>{compactNumber(c.var.locale, f.num_topics)}</strong><span>{t("unit.topics", { n: f.num_topics })}</span></div>
                     <Icon name="chevronRight" class="cat-arrow" />
                   </li>
                 ))}
@@ -125,12 +125,12 @@ export function publicRoutes(ctx: Ctx) {
     const pages = Math.max(1, Math.ceil(total / perTopics()));
     const user = c.var.user;
     const newTopicHref = user ? `/forum/${forum.id}/new` : `/login?next=${encodeURIComponent(`/forum/${forum.id}/new`)}`;
-    return c.var.render(forum.name + (page > 1 ? ` (${page})` : ""), (
+    return c.var.render(c.var.lx.forumName(forum) + (page > 1 ? ` (${page})` : ""), (
       <>
         <PageHead
           eyebrow={<span class="eyebrow-cat"><span class="cat-square" style={`--h:${hueOf(forum.name)}`}></span>{t("nav.index")}</span>}
-          title={forum.name}
-          sub={forum.description || undefined}
+          title={c.var.lx.forumName(forum)}
+          sub={c.var.lx.forumDescription(forum) || undefined}
           actions={
             <>
               {user && (
@@ -181,7 +181,7 @@ export function publicRoutes(ctx: Ctx) {
     return c.var.render(topic.subject + (page > 1 ? ` (${page})` : ""), (
       <article class="thread">
         <header class="thread-head">
-          <a href={forumPath(forum)} class="eyebrow-cat"><span class="cat-square" style={`--h:${hueOf(forum.name)}`}></span>{forum.name}</a>
+          <a href={forumPath(forum)} class="eyebrow-cat"><span class="cat-square" style={`--h:${hueOf(forum.name)}`}></span>{c.var.lx.forumName(forum)}</a>
           <h1>{topic.subject}</h1>
           <div class="thread-meta">
             <Avatar name={topic.author_name} size={22} />
@@ -194,8 +194,8 @@ export function publicRoutes(ctx: Ctx) {
           </div>
           <div class="thread-bar">
             <div class="thread-stats">
-              <span><strong>{compactNumber(c.var.locale, topic.num_replies)}</strong> {t("forum.replies").toLowerCase()}</span>
-              <span><strong>{compactNumber(c.var.locale, topic.num_views)}</strong> {t("forum.views").toLowerCase()}</span>
+              <span><strong>{compactNumber(c.var.locale, topic.num_replies)}</strong> {t("unit.replies", { n: topic.num_replies })}</span>
+              <span><strong>{compactNumber(c.var.locale, topic.num_views)}</strong> {t("unit.views", { n: topic.num_views })}</span>
               {participants.length > 1 && (
                 <span class="stack" title={participants.map((p) => p.author_name).join(", ")}>
                   {participants.slice(0, 6).map((p) => <Avatar name={p.author_name} size={22} />)}
@@ -319,7 +319,7 @@ export function publicRoutes(ctx: Ctx) {
               <button class="btn btn-secondary btn-sm" name="closed" value={topic.closed ? "0" : "1"}><Icon name="lock" />{topic.closed ? t("topic.open") : t("topic.close")}</button>
               <button class="btn btn-secondary btn-sm" name="sticky" value={topic.sticky ? "0" : "1"}><Icon name="pin" />{topic.sticky ? t("topic.unstick") : t("topic.stick")}</button>
               <select class="input-sm" name="forum_id" aria-label={t("topic.move")}>
-                {forums.map((f) => <option value={String(f.id)} selected={f.id === topic.forum_id}>{f.name}</option>)}
+                {forums.map((f) => <option value={String(f.id)} selected={f.id === topic.forum_id}>{c.var.lx.forumName(f)}</option>)}
               </select>
               <button class="btn btn-secondary btn-sm" name="move" value="1">{t("topic.move_button")}</button>
               {topic.status === "deleted" && topic.first_post_id && (
@@ -369,7 +369,7 @@ export function publicRoutes(ctx: Ctx) {
     const per = 20;
     const result = q ? search(ctx, c.var.user, q, { forumId, author, topicsOnly, limit: per, offset: (page - 1) * per }) : null;
     const forums = listForums(ctx);
-    const forumName = new Map(forums.map((f) => [f.id, f.name]));
+    const forumName = new Map(forums.map((f) => [f.id, c.var.lx.forumName(f)]));
     const qs = (p: number) => `/search?${new URLSearchParams({ q, ...(forumId ? { forum: String(forumId) } : {}), ...(author ? { author } : {}), ...(topicsOnly ? { topics: "1" } : {}), ...(p > 1 ? { page: String(p) } : {}) })}`;
     return c.var.render(q ? `${t("search.title")}: ${q}` : t("search.title"), (
       <>
@@ -383,7 +383,7 @@ export function publicRoutes(ctx: Ctx) {
           <div class="search-filters">
             <select class="input input-sm" name="forum" aria-label={t("search.all_forums")}>
               <option value="">{t("search.all_forums")}</option>
-              {forums.map((f) => <option value={String(f.id)} selected={f.id === forumId}>{f.name}</option>)}
+              {forums.map((f) => <option value={String(f.id)} selected={f.id === forumId}>{c.var.lx.forumName(f)}</option>)}
             </select>
             <input class="input input-sm" type="text" name="author" value={author ?? ""} placeholder={t("search.author")} />
             <label class="check-inline"><input type="checkbox" name="topics" value="1" checked={topicsOnly} /> {t("search.topics_only")}</label>
@@ -434,7 +434,7 @@ export function publicRoutes(ctx: Ctx) {
               {u.status === "banned" && <> · <span class="chip chip-bad">{t("admin.status.banned")}</span></>}
             </p>
             <div class="profile-stats">
-              <span><strong>{compactNumber(c.var.locale, u.num_posts)}</strong> {t("index.posts").toLowerCase()}</span>
+              <span><strong>{compactNumber(c.var.locale, u.num_posts)}</strong> {t("unit.posts", { n: u.num_posts })}</span>
               {u.last_post_at && <span>{t("profile.last_post", { date: "" })}<Time c={c} ts={u.last_post_at} /></span>}
             </div>
           </div>
@@ -499,7 +499,7 @@ export function TopicList({ c, topics, showForum }: { c: C; topics: TopicRow[]; 
             </div>
             {tp.first_body && <p class="topic-excerpt">{excerpt(tp.first_body, 170)}</p>}
             <div class="topic-meta">
-              {showForum && tp.forum_name && <span class="meta-cat"><span class="cat-square" style={`--h:${hueOf(tp.forum_name)}`}></span>{tp.forum_name}</span>}
+              {showForum && tp.forum_name && <span class="meta-cat"><span class="cat-square" style={`--h:${hueOf(tp.forum_name)}`}></span>{c.var.lx.forumName(tp.forum_id, tp.forum_name)}</span>}
               <span class="meta-author"><Avatar name={tp.author_name} size={18} />{tp.author_name}</span>
               <span class="dot">·</span>
               <Time c={c} ts={tp.created_at} />

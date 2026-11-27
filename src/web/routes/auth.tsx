@@ -13,7 +13,7 @@ import type { AppEnv, C } from "../env.js";
 import { AuthCard, BotFields } from "../components.js";
 import { Callout, ErrorBox, Hidden } from "../layout.js";
 import { Icon } from "../icons.js";
-import { checkFormStamp, consumeToken, createSession, destroySession, issueToken, peekToken } from "../security.js";
+import { checkFormStamp, checkPow, consumeToken, createSession, destroySession, issueToken, peekToken, powChallenge } from "../security.js";
 
 const OIDC_COOKIE = "mcpbb_oidc";
 const str = (v: unknown) => (typeof v === "string" ? v : "");
@@ -22,7 +22,7 @@ export function sendVerification(ctx: Ctx, user: User): void {
   if (!user.email) return;
   const token = issueToken(ctx, "verify", user.id, 3 * 86400);
   const loc = user.locale || ctx.settings.get("board.locale");
-  const board = ctx.settings.get("board.title");
+  const board = ctx.settings.localized("board.title", loc);
   ctx.mail.enqueue({
     to: user.email,
     subject: tr(loc, "mail.verify_subject", { board }),
@@ -59,7 +59,7 @@ export function authRoutes(ctx: Ctx) {
     return c.var.render(t("auth.login_title"), (
       <AuthCard
         title={t("auth.welcome_back")}
-        sub={t("auth.login_sub", { board: ctx.settings.get("board.title") })}
+        sub={t("auth.login_sub", { board: c.var.lx.board("board.title") })}
         foot={ctx.settings.bool("registration.open") ? raw(t("auth.no_account", { link: `<a href="/register">${escapeHtml(t("nav.register"))}</a>` })) : undefined}
       >
         <ProviderButtons c={c} next={next} />
@@ -116,6 +116,19 @@ export function authRoutes(ctx: Ctx) {
   });
 
   // ------------------------------------------------------------------ register
+  /** proof-of-work fields, solved by public/app.js (see checkPow) */
+  const PowFields = () => {
+    const bits = ctx.settings.int("registration.pow_bits");
+    if (bits <= 0) return null;
+    const challenge = powChallenge(ctx);
+    return (
+      <>
+        <input type="hidden" name="_powc" value={challenge} />
+        <input type="hidden" name="_pow" value="" data-challenge={challenge} data-bits={String(bits)} />
+      </>
+    );
+  };
+
   const registerPage = (c: C, v: { username?: string; email?: string; error?: string | null; setup?: string } = {}, status = 200) => {
     const t = c.var.t;
     const setup = v.setup ?? c.req.query("setup") ?? "";
@@ -135,7 +148,8 @@ export function authRoutes(ctx: Ctx) {
         <form method="post" action="/register">
           <Hidden c={c} />
           <BotFields ctx={ctx} />
-          {noUsers() && <input type="hidden" name="setup" value={setup} />}
+          {noUsers() ? <input type="hidden" name="setup" value={setup} /> : <PowFields />}
+          {!noUsers() && ctx.settings.int("registration.pow_bits") > 0 && <noscript><Callout kind="warn">{t("auth.js_needed")}</Callout></noscript>}
           <ErrorBox message={v.error} />
           <label class="field"><span class="label">{t("auth.username")}</span><input class="input" name="username" required minlength={3} maxlength={25} autocomplete="username" value={v.username ?? ""} /><span class="help">{t("auth.username_help")}</span></label>
           <label class="field"><span class="label">{t("auth.email")}</span><input class="input" name="email" type="email" required autocomplete="email" value={v.email ?? ""} /><span class="help">{t("auth.email_help")}</span></label>
@@ -163,6 +177,10 @@ export function authRoutes(ctx: Ctx) {
     const stamp = checkFormStamp(ctx, body as Record<string, unknown>, 4);
     if (stamp === "bot") return fail("spam_check");
     if (stamp === "fast") return fail("too_fast");
+    if (!firstRun) {
+      const pow = checkPow(ctx, str(body._powc), str(body._pow), ctx.settings.int("registration.pow_bits"));
+      if (pow !== "ok") return fail(pow === "missing" ? "browser_check" : "spam_check");
+    }
     if (!limiter.hit(`register:${c.var.ip}`, 5, 3600)) return fail("rate_limited", 429);
     if (password !== str(body.password2)) return fail("password_mismatch");
     try {
@@ -248,7 +266,7 @@ export function authRoutes(ctx: Ctx) {
         const loc = user.locale || c.var.locale;
         ctx.mail.enqueue({
           to: user.email!,
-          subject: tr(loc, "mail.reset_subject", { board: ctx.settings.get("board.title") }),
+          subject: tr(loc, "mail.reset_subject", { board: ctx.settings.localized("board.title", loc) }),
           text: tr(loc, "mail.reset_body", { name: user.username, url: `${ctx.config.publicUrl}/reset?token=${token}` }),
         });
       }

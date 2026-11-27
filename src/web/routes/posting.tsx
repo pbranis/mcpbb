@@ -56,9 +56,9 @@ export function postingRoutes(ctx: Ctx) {
     const forum = getForum(ctx, forumId);
     return c.var.render(t("forum.new_topic"), (
       <>
-        <Crumbs items={[{ href: "/", label: t("nav.index") }, { href: forumPath(forum), label: forum.name }, { label: t("forum.new_topic") }]} />
+        <Crumbs items={[{ href: "/", label: t("nav.index") }, { href: forumPath(forum), label: c.var.lx.forumName(forum) }, { label: t("forum.new_topic") }]} />
         <div class="compose">
-        <PageHead title={t("forum.new_topic")} eyebrow={forum.name} sub={t("editor.new_topic_sub")} />
+        <PageHead title={t("forum.new_topic")} eyebrow={c.var.lx.forumName(forum)} sub={t("editor.new_topic_sub")} />
         <Editor ctx={ctx} c={c} action={`/forum/${forum.id}/new`} submit={t("editor.submit_topic")} showSubject subject={v.subject} body={v.body} error={v.error} cancel={forumPath(forum)} />
         </div>
       </>
@@ -97,7 +97,7 @@ export function postingRoutes(ctx: Ctx) {
     const forum = getForum(ctx, topic.forum_id);
     return c.var.render(`${t("topic.reply")}: ${topic.subject}`, (
       <>
-        <Crumbs items={[{ href: "/", label: t("nav.index") }, { href: forumPath(forum), label: forum.name }, { href: topicPath(topic), label: topic.subject }, { label: t("topic.reply") }]} />
+        <Crumbs items={[{ href: "/", label: t("nav.index") }, { href: forumPath(forum), label: c.var.lx.forumName(forum) }, { href: topicPath(topic), label: topic.subject }, { label: t("topic.reply") }]} />
         <div class="compose">
           <PageHead title={t("topic.reply")} eyebrow={topic.subject} />
           <Editor ctx={ctx} c={c} action={`/topic/${topic.id}/reply`} submit={t("editor.submit")} body={v.body} error={v.error} cancel={topicPath(topic)} />

@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { ForumError, type Ctx, type User } from "../../forum/types.js";
 import { mcpScopesOf, setPassword, validateEmail } from "../../forum/users.js";
 import { topicPath, userPath } from "../../forum/urls.js";
-import { SUPPORTED_LOCALES, t as tr } from "../../lib/i18n.js";
+import { LANG_NAMES, SUPPORTED_LOCALES, t as tr } from "../../lib/i18n.js";
 import { verifyPassword } from "../../lib/password.js";
 import { limiter } from "../../lib/ratelimit.js";
 import { createApiToken, listApiTokens, listGrants, revokeApiToken, revokeGrant } from "../../mcp/tokens.js";
@@ -13,7 +13,6 @@ import { Icon } from "../icons.js";
 import { issueToken } from "../security.js";
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
-const LANG_NAMES: Record<string, string> = { en: "English", cs: "Čeština" };
 
 export function accountRoutes(ctx: Ctx) {
   const app = new Hono<AppEnv>();
@@ -181,7 +180,7 @@ export function accountRoutes(ctx: Ctx) {
     ctx.mail.enqueue({
       to: email,
       subject: tr(loc, "mail.email_change_subject"),
-      text: tr(loc, "mail.email_change_body", { name: u.username, board: ctx.settings.get("board.title"), url: `${ctx.config.publicUrl}/verify-email?token=${token}` }),
+      text: tr(loc, "mail.email_change_body", { name: u.username, board: ctx.settings.localized("board.title", loc), url: `${ctx.config.publicUrl}/verify-email?token=${token}` }),
     });
     return c.redirect("/settings?notice=profile.email_change_sent");
   });

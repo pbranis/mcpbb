@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createApp } from "../src/web/app.js";
 import { createUser, getUserByName } from "../src/forum/users.js";
 import { saveCategory, saveForum } from "../src/forum/content.js";
-import { Browser, testCtx } from "./helpers.js";
+import { Browser, solvePow, testCtx } from "./helpers.js";
 
 function setup() {
   const ctx = testCtx();
@@ -211,3 +211,115 @@ describe("language switch", () => {
     expect((await b.get("/lang/cs?next=//evil.example")).location).toBe("/");
   });
 });
+
+describe("languages and translated board texts", () => {
+  it("offers every interface language and keeps ?lang= links clean", async () => {
+    const { app } = setup();
+    const b = new Browser(app);
+    const home = await b.get("/");
+    for (const name of ["English", "Čeština", "Deutsch", "Español", "Français"]) expect(home.text).toContain(name);
+    const r = await b.get("/recent?lang=de");
+    expect(r.status).toBe(302);
+    expect(r.location).toBe("/recent");
+    expect(b.cookies.get("mcpbb_lang")).toBe("de");
+    expect((await b.get("/recent")).text).toContain('lang="de"');
+    expect((await b.get("/?lang=xx")).location).toBe("/");
+  });
+
+  it("shows forum names and board texts in the visitor's language, the original otherwise", async () => {
+    const { ctx, app, admin, forumId } = setup();
+    const b = new Browser(app);
+    await login(b, "Alice", "alicepass1");
+    const save = await b.submit("/admin/forums", "/admin/forums", {
+      id: String(forumId), name: "Engines", category_id: "1", position: "0", description: "Engine design",
+      "i18n.cs.name": "Motory", "i18n.cs.description": "Konstrukce motorů", "i18n.de.name": "",
+    });
+    expect(save.status).toBe(302);
+    await b.submit("/admin", "/admin", { "board.title": "Test board", "board.title.cs": "Testovací fórum", "board.description": "About engines" });
+    const cs = new Browser(app);
+    await cs.get("/lang/cs?next=/");
+    const home = await cs.get("/");
+    expect(home.text).toContain("Motory");
+    expect(home.text).toContain("Konstrukce motorů");
+    expect(home.text).toContain("Testovací fórum");
+    const de = new Browser(app);
+    await de.get("/lang/de?next=/");
+    const deHome = await de.get("/");
+    expect(deHome.text).toContain("Engines");
+    expect(deHome.text).toContain("Test board");
+    // a later save without the Czech fields does not drop the Czech translation
+    saveForum(ctx, admin, { id: forumId, categoryId: 1, name: "Engines", description: "Engine design", i18n: { cs: { name: "Motory" } } });
+    expect((await cs.get("/")).text).toContain("Motory");
+  });
+});
+
+describe("spam protection", () => {
+  it("needs the browser check to register and accepts each challenge once", async () => {
+    const { ctx, app } = setup();
+    const b = new Browser(app);
+    const noPow = await b.submit("/register", "/register", { username: "Bot1", email: "bot1@example.com", password: "botpass123", password2: "botpass123", _pow: "" });
+    expect(noPow.text).toContain("browser check");
+    expect(getUserByName(ctx, "Bot1")).toBeFalsy();
+    const page = await b.get("/register");
+    const challenge = page.text.match(/name="_powc" value="([^"]+)"/)![1];
+    const nonce = solvePow(challenge, 17);
+    const fields = { password: "botpass123", password2: "botpass123", _powc: challenge, _pow: nonce };
+    expect((await b.submit("/register", "/register", { ...fields, username: "Carol", email: "carol@example.com" })).status).toBe(200);
+    expect(getUserByName(ctx, "Carol")).toBeTruthy();
+    const again = await b.submit("/register", "/register", { ...fields, username: "Carol2", email: "carol2@example.com" });
+    expect(getUserByName(ctx, "Carol2")).toBeFalsy();
+    expect(again.text).toContain("looks automated");
+  });
+
+  it("refuses throwaway mailboxes", async () => {
+    const { ctx, app } = setup();
+    const b = new Browser(app);
+    const r = await b.submit("/register", "/register", { username: "Dave", email: "dave@mailinator.com", password: "davepass12", password2: "davepass12" });
+    expect(r.text).toContain("permanent e-mail address");
+    ctx.settings.set("registration.blocked_domains", "spam.example");
+    await b.submit("/register", "/register", { username: "Dave", email: "dave@mx.spam.example", password: "davepass12", password2: "davepass12" });
+    expect(getUserByName(ctx, "Dave")).toBeFalsy();
+  });
+
+  it("holds spam from new members without mailing moderators, and a moderator can purge it", async () => {
+    const { ctx, app, forumId } = setup();
+    ctx.settings.set("moderation.premoderate_posts", "0");
+    ctx.settings.set("moderation.notify", "mods@example.com");
+    createUser(ctx, { username: "Spammer", email: "s@example.com", password: "spampass12", emailVerified: true });
+    createUser(ctx, { username: "Honest", email: "h@example.com", password: "honestpass1", emailVerified: true });
+    const s = new Browser(app);
+    await login(s, "Spammer", "spampass12");
+    await s.submit(`/forum/${forumId}/new`, `/forum/${forumId}/new`, {
+      subject: "Best casino bonus", body: "Visit [cheap viagra online](https://pills-shop.xyz/buy) and [casino](https://bet-now.top) today!",
+    });
+    const held = ctx.db.get<{ status: string; spam_reasons: string }>("SELECT status, spam_reasons FROM posts WHERE body LIKE '%pills-shop%'")!;
+    expect(held.status).toBe("pending");
+    expect(JSON.parse(held.spam_reasons)[0]).toMatch(/^score \d+/);
+    expect(ctx.db.value<number>("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = 'mods@example.com'")).toBe(0);
+    // an ordinary post by a new member goes straight through when premoderation is off
+    const h = new Browser(app);
+    await login(h, "Honest", "honestpass1");
+    await h.submit(`/forum/${forumId}/new`, `/forum/${forumId}/new`, { subject: "Mesh size", body: "Which element size do you use for a 2 m beam?" });
+    expect(ctx.db.value<string>("SELECT status FROM posts WHERE body LIKE '%element size%'")).toBe("visible");
+    // the moderator sees it apart from the queue and purges it
+    const m = new Browser(app);
+    await login(m, "Alice", "alicepass1");
+    const page = await m.get("/moderation");
+    expect(page.text).toContain("Held by the spam filter");
+    expect(page.text).toContain("pills-shop.xyz");
+    expect((await m.submit("/moderation", "/moderation/caught/purge", {})).status).toBe(302);
+    expect(ctx.db.value<string>("SELECT status FROM posts WHERE body LIKE '%pills-shop%'")).toBe("spam");
+    expect(getUserByName(ctx, "Spammer")!.status).toBe("banned");
+  });
+
+  it("never holds trusted members", async () => {
+    const { ctx, app, forumId } = setup();
+    const vet = createUser(ctx, { username: "Veteran", email: "v@example.com", password: "vetpass123", emailVerified: true });
+    ctx.db.run("UPDATE users SET trusted = 1 WHERE id = ?", vet.id);
+    const v = new Browser(app);
+    await login(v, "Veteran", "vetpass123");
+    await v.submit(`/forum/${forumId}/new`, `/forum/${forumId}/new`, { subject: "Casino of links", body: "See [casino](https://bet-now.top) and https://pills-shop.xyz" });
+    expect(ctx.db.value<string>("SELECT status FROM posts WHERE body LIKE '%bet-now%'")).toBe("visible");
+  });
+});
+

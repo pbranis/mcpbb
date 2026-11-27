@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { fileURLToPath } from "node:url";
 import type { Child } from "hono/jsx";
 import { ForumError, type Ctx } from "../forum/types.js";
+import { Labels } from "../forum/l10n.js";
 import { pickLocale, SUPPORTED_LOCALES, translator } from "../lib/i18n.js";
 import { getCookie, setCookie } from "hono/cookie";
 import { safeNext } from "../lib/util.js";
@@ -32,6 +33,9 @@ export function createApp(ctx: Ctx): Hono<AppEnv> {
   const maxUpload = ctx.config.uploads.maxBytes * 10 + 1024 * 1024;
   const maxForm = 1024 * 1024;
 
+  const setLangCookie = (c: Parameters<typeof setCookie>[0], code: string) =>
+    setCookie(c, "mcpbb_lang", code, { path: "/", maxAge: 365 * 86400, sameSite: "Lax", secure: ctx.config.publicUrl.startsWith("https://") });
+
   app.use("*", async (c, next) => {
     c.set("ip", clientIp(ctx, c));
 
@@ -46,12 +50,21 @@ export function createApp(ctx: Ctx): Hono<AppEnv> {
     const machine = MACHINE.test(path);
     const session = machine && !path.startsWith("/unsubscribe") ? null : loadSession(ctx, c);
     const user = session?.user ?? null;
+    // ?lang=xx on a link from elsewhere (e.g. a language version of the company site): remember it and drop the parameter
+    const askedLang = c.req.method === "GET" ? c.req.query("lang") : undefined;
+    if (askedLang !== undefined && !machine) {
+      const u = new URL(c.req.url);
+      u.searchParams.delete("lang");
+      if (SUPPORTED_LOCALES.includes(askedLang)) setLangCookie(c, askedLang);
+      return c.redirect(u.pathname + u.search, 302);
+    }
     const cookieLang = getCookie(c, "mcpbb_lang");
     const locale = user?.locale || (cookieLang && SUPPORTED_LOCALES.includes(cookieLang) ? cookieLang : null)
       || pickLocale(c.req.header("accept-language"), ctx.settings.get("board.locale"));
     c.set("user", user);
     c.set("locale", locale);
     c.set("t", translator(locale));
+    c.set("lx", new Labels(ctx, locale));
     c.set("csrf", machine ? "" : csrfToken(ctx, c, session));
     c.set("render", (title: string, body: Child, opts?: { status?: number; noindex?: boolean; layout?: "app" | "plain" }) =>
       c.html(<Layout ctx={ctx} c={c} title={title} noindex={opts?.noindex} layout={opts?.layout}>{body}</Layout>, (opts?.status ?? 200) as any),
@@ -95,7 +108,7 @@ export function createApp(ctx: Ctx): Hono<AppEnv> {
   app.get("/lang/:code", (c) => {
     const code = c.req.param("code");
     if (SUPPORTED_LOCALES.includes(code)) {
-      setCookie(c, "mcpbb_lang", code, { path: "/", maxAge: 365 * 86400, sameSite: "Lax", secure: ctx.config.publicUrl.startsWith("https://") });
+      setLangCookie(c, code);
       if (c.var.user) ctx.db.run("UPDATE users SET locale = ? WHERE id = ?", code, c.var.user.id);
     }
     return c.redirect(safeNext(c.req.query("next")));
