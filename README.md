@@ -45,9 +45,10 @@ such as Claude can read and moderate the forum over MCP with OAuth.
   - Atom feeds and a sitemap;
   - "sign in with Google / Microsoft" (OpenID Connect), password reset, email
     verification;
-  - the interface in English, Czech, German, Spanish and French, chosen from
-    the browser or a menu; forum names, descriptions and the board texts can
-    be translated too, and `?lang=de` on any link selects the language;
+  - the interface in English, Czech, German, Spanish, French, Portuguese,
+    Korean and Japanese, chosen from the browser or a menu; forum names,
+    descriptions and the board texts can be translated too, and `?lang=de`
+    on any link selects the language;
   - moderation queue, reports, an admin panel and a dark mode;
   - it works without JavaScript.
 

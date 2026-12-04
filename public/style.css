@@ -53,6 +53,12 @@
   color-scheme: light;
 }
 
+/* Japanese and Korean: native system faces after the Latin ones; no tightened tracking,
+   which squeezes CJK glyphs; Korean wraps between words, not inside them. */
+:root:lang(ja) { --font: "Inter", ui-sans-serif, system-ui, -apple-system, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Yu Gothic", Meiryo, "Noto Sans JP", sans-serif; }
+:root:lang(ko) { --font: "Inter", ui-sans-serif, system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; word-break: keep-all; }
+:root:is(:lang(ja), :lang(ko)) * { letter-spacing: normal !important; }
+
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #0a0a0a;
