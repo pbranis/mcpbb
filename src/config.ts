@@ -29,6 +29,8 @@ export interface Config {
   providers: {
     google: { clientId: string; clientSecret: string } | null;
     microsoft: { clientId: string; clientSecret: string; tenant: string; label: string; trustedTenants: string[] } | null;
+    /** Sign in with Apple: Services ID, Team ID, key ID and the .p8 private key (PEM) that signs the client secret */
+    apple: { clientId: string; teamId: string; keyId: string; privateKey: string } | null;
   };
 }
 
@@ -46,6 +48,26 @@ export function loadDotenv(path: string): void {
 
 const env = (k: string, d = "") => process.env[k] ?? d;
 const flag = (k: string) => /^(1|true|yes|on)$/i.test(env(k));
+
+/** Sign in with Apple needs all four values; with one missing the button stays hidden and the log says why. */
+function appleConfig(): Config["providers"]["apple"] {
+  if (!env("APPLE_CLIENT_ID")) return null;
+  const file = env("APPLE_PRIVATE_KEY_FILE");
+  const apple = {
+    clientId: env("APPLE_CLIENT_ID"),
+    teamId: env("APPLE_TEAM_ID"),
+    keyId: env("APPLE_KEY_ID"),
+    // the key itself (a .env value may carry \n for line breaks) or the path of the .p8 file
+    privateKey: env("APPLE_PRIVATE_KEY").replace(/\\n/g, "\n") || (file && existsSync(resolve(file)) ? readFileSync(resolve(file), "utf8") : ""),
+  };
+  const missing = Object.entries({ APPLE_TEAM_ID: apple.teamId, APPLE_KEY_ID: apple.keyId, "APPLE_PRIVATE_KEY(_FILE)": apple.privateKey })
+    .filter(([, v]) => !v).map(([k]) => k);
+  if (missing.length) {
+    console.warn(`Sign in with Apple is off: ${missing.join(", ")} missing`);
+    return null;
+  }
+  return apple;
+}
 
 export const DEFAULT_UPLOAD_TYPES = [
   "image/png", "image/jpeg", "image/gif", "image/webp",
@@ -119,6 +141,7 @@ export function loadConfig(overrides: Partial<Record<string, string>> = {}): Con
             trustedTenants: env("MICROSOFT_TRUSTED_TENANTS").split(/[\s,]+/).map((s) => s.trim().toLowerCase()).filter(Boolean),
           }
         : null,
+      apple: appleConfig(),
     },
   };
 }

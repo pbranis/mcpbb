@@ -22,7 +22,7 @@ function makeCtx(): Ctx {
     host: "127.0.0.1", port: 0, secret: "test-secret-0123456789abcdef", trustProxy: 0, noindex: false, themeDir: null,
     mail: { mode: "log", redirectTo: null, from: "noreply@forum.test", smtp: null },
     uploads: { maxBytes: 1024 * 1024, types: [] },
-    providers: { google: null, microsoft: null },
+    providers: { google: null, microsoft: null, apple: null },
   };
   const settings = new Settings(db);
   const mail = new Mailer(db, config, () => settings.get("board.title"));

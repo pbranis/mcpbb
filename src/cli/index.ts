@@ -131,7 +131,7 @@ async function main() {
       if (opts.status) ctx.db.run("UPDATE users SET status = ? WHERE id = ?", opts.status, u.id);
       if (opts.password) setPassword(ctx, u.id, opts.password);
       if (opts.sso !== undefined) {
-        const m = opts.sso.match(/^(google|microsoft):(.+)$/);
+        const m = opts.sso.match(/^(google|microsoft|apple):(.+)$/);
         if (!m) throw new Error("--sso expects provider:login, e.g. microsoft:jane@example.onmicrosoft.com");
         for (const login of m[2].split(",").map((s) => s.trim().toLowerCase()).filter((s) => s.includes("@"))) {
           ctx.db.run("INSERT OR REPLACE INTO user_identities (provider, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)",

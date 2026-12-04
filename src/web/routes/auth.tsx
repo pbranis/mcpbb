@@ -293,7 +293,7 @@ export function authRoutes(ctx: Ctx) {
     return c.redirect("/login?notice=auth.reset_done");
   });
 
-  // ------------------------------------------------------------------ OpenID Connect (Google, Microsoft)
+  // ------------------------------------------------------------------ OpenID Connect (Google, Microsoft, Apple)
   const redirectUri = (id: ProviderId) => `${ctx.config.publicUrl}/auth/${id}/callback`;
   const provider = (id: string) => providers(ctx.config).find((p) => p.id === id);
 
@@ -301,14 +301,34 @@ export function authRoutes(ctx: Ctx) {
     const p = provider(c.req.param("provider"));
     if (!p) throw new ForumError("not_found", "not_found");
     const { url, pending } = await beginLogin(p, redirectUri(p.id), safeNext(c.req.query("next")));
-    setCookie(c, OIDC_COOKIE, seal(ctx.config.secret, pending), { path: "/auth", httpOnly: true, sameSite: "Lax", secure, maxAge: 600 });
+    // Apple answers with a POST from appleid.apple.com, and browsers send a SameSite=Lax cookie
+    // only with same-site POSTs. The cookie is sealed and lives ten minutes; the state inside it
+    // is what ties the answer to this browser.
+    setCookie(c, OIDC_COOKIE, seal(ctx.config.secret, pending), {
+      path: "/auth", httpOnly: true, maxAge: 600,
+      ...(p.formPost ? { sameSite: "None", secure: true } : { sameSite: "Lax", secure }),
+    });
     return c.redirect(url);
   });
 
-  app.get("/auth/:provider/callback", async (c) => {
-    const t = c.var.t;
+  // Apple: the answer is a form POST (exempt from the origin and CSRF checks in app.tsx, see FORM_POST_CALLBACK)
+  app.post("/auth/:provider/callback", async (c) => {
     const p = provider(c.req.param("provider"));
-    if (!p) throw new ForumError("not_found", "not_found");
+    if (!p?.formPost) throw new ForumError("not_found", "not_found");
+    const body = await c.req.parseBody();
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(body)) if (typeof v === "string") params.set(k, v);
+    return callback(c, p, params);
+  });
+
+  app.get("/auth/:provider/callback", async (c) => {
+    const p = provider(c.req.param("provider"));
+    if (!p || p.formPost) throw new ForumError("not_found", "not_found");
+    return callback(c, p, new URL(c.req.url).searchParams);
+  });
+
+  async function callback(c: C, p: NonNullable<ReturnType<typeof provider>>, params: URLSearchParams) {
+    const t = c.var.t;
     const pending = unseal(ctx.config.secret, getCookie(c, OIDC_COOKIE) ?? "");
     deleteCookie(c, OIDC_COOKIE, { path: "/auth" });
     const fail = (detail: string) =>
@@ -316,7 +336,7 @@ export function authRoutes(ctx: Ctx) {
     if (!pending || pending.p !== p.id) return fail("state");
     let id;
     try {
-      id = await finishLogin(p, redirectUri(p.id), pending, new URL(c.req.url).searchParams);
+      id = await finishLogin(p, redirectUri(p.id), pending, params);
     } catch (e: any) {
       return fail(String(e?.message ?? e));
     }
@@ -371,8 +391,9 @@ export function authRoutes(ctx: Ctx) {
       user = getUser(ctx, user.id)!;
     }
     createSession(ctx, c, user);
-    return c.redirect(pending.next || "/");
-  });
+    // 303 after Apple's POST, so the browser follows with a GET
+    return c.redirect(pending.next || "/", p.formPost ? 303 : 302);
+  }
 
   return app;
 }

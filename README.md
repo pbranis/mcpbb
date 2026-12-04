@@ -43,8 +43,8 @@ such as Claude can read and moderate the forum over MCP with OAuth.
   - email subscriptions to topics and forums with one-click unsubscribe;
   - full-text search;
   - Atom feeds and a sitemap;
-  - "sign in with Google / Microsoft" (OpenID Connect), password reset, email
-    verification;
+  - "sign in with Google / Microsoft / Apple" (OpenID Connect), password
+    reset, email verification;
   - the interface in English, Czech, German, Spanish, French, Portuguese,
     Korean and Japanese, chosen from the browser or a menu; forum names,
     descriptions and the board texts can be translated too, and `?lang=de`
@@ -132,12 +132,41 @@ registration and moderation are edited in the admin panel.
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | – | Enables "Continue with Google". Redirect URI: `<public url>/auth/google/callback`. |
 | `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` / `MICROSOFT_TENANT` / `MICROSOFT_LABEL` | – / – / `common` / `Microsoft` | Enables "Continue with Microsoft". A tenant ID limits sign-in to one organisation. Redirect URI: `<public url>/auth/microsoft/callback`. |
 | `MICROSOFT_TRUSTED_TENANTS` | – | Tenant IDs (e.g. your own company) whose accounts are vouched for while anyone may sign in: their addresses link existing forum accounts, and `mcpbb user <name> --sso microsoft:<login>` assigns a work account to a member in advance. |
+| `APPLE_CLIENT_ID` / `APPLE_TEAM_ID` / `APPLE_KEY_ID` / `APPLE_PRIVATE_KEY` or `APPLE_PRIVATE_KEY_FILE` | – | Enables "Continue with Apple": the Services ID, your Team ID, and the ID and contents (or path) of the `.p8` key. See [Sign in with Apple](#sign-in-with-apple). |
 | `MCPBB_MCP_ALLOWED_ORIGINS` | – | Extra browser origins allowed to call `/mcp`. |
 | `MCPBB_CSP` | a strict default | Content-Security-Policy for HTML pages. |
 
-Accounts from Google, or from a single-tenant Microsoft organisation, are
-linked to existing members by verified email. Other accounts get a new member
-account.
+Accounts from Google and Apple, or from a single-tenant Microsoft
+organisation, are linked to existing members by verified email. Other accounts
+get a new member account.
+
+### Sign in with Apple
+
+Apple needs an Apple Developer account and a public HTTPS address (it does not
+accept `localhost`). In *Certificates, Identifiers & Profiles*:
+
+1. **App ID** with the *Sign in with Apple* capability (any bundle ID, e.g.
+   `com.example.forum`).
+2. **Services ID** (e.g. `com.example.forum.web`) — this is `APPLE_CLIENT_ID`.
+   Turn on *Sign in with Apple*, choose the App ID as primary, and add your
+   domain and the return URL `<public url>/auth/apple/callback`.
+3. **Key** with *Sign in with Apple* enabled. Download the `.p8` file (only
+   once) and note its Key ID — `APPLE_KEY_ID`. Your Team ID (top right of the
+   developer portal) is `APPLE_TEAM_ID`.
+
+```
+APPLE_CLIENT_ID=com.example.forum.web
+APPLE_TEAM_ID=ABCDE12345
+APPLE_KEY_ID=XYZ9876543
+APPLE_PRIVATE_KEY_FILE=/path/to/AuthKey_XYZ9876543.p8
+```
+
+mcpBB signs the client secret itself with that key, so nothing expires every
+six months. Apple tells the forum the member's name only at the very first
+sign-in; members who choose *Hide My Email* get a verified
+`…@privaterelay.appleid.com` address. To have Apple deliver mail to those
+addresses, register your sender domain or address under *Sign in with Apple
+for Email Communication* in the developer portal.
 
 ## MCP
 

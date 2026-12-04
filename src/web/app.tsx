@@ -22,6 +22,9 @@ export const PUBLIC_DIR = fileURLToPath(new URL("../../public/", import.meta.url
 
 /** Machine endpoints: no session cookies, no CSRF form token. */
 const MACHINE = /^\/(?:mcp|oauth\/(?:token|register|revoke)|\.well-known\/.*|unsubscribe)(?:\/|$)/;
+/** Sign in with Apple posts its answer from appleid.apple.com: no Origin of ours and no CSRF token.
+ *  The sealed state cookie set when the sign-in began is the check (routes/auth.tsx). */
+const FORM_POST_CALLBACK = /^\/auth\/apple\/callback$/;
 
 const DEFAULT_CSP =
   "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline' https:; font-src 'self' https: data:; " +
@@ -74,7 +77,8 @@ export function createApp(ctx: Ctx): Hono<AppEnv> {
       // Everything that can be decided without reading the body is decided first:
       // cross-site posts, a missing length, size limits; uploads only from logged-in members.
       const forbidden = () => c.var.render(c.var.t("err.csrf"), <p class="notice bad">{c.var.t("err.csrf")}</p>, { status: 403, noindex: true });
-      if (!checkOrigin(ctx, c)) return forbidden();
+      const external = FORM_POST_CALLBACK.test(path);
+      if (!external && !checkOrigin(ctx, c)) return forbidden();
       const type = c.req.header("content-type") ?? "";
       const lenHeader = c.req.header("content-length");
       if (lenHeader === undefined && (c.req.header("transfer-encoding") || type)) return c.text("Length required", 411);
@@ -88,7 +92,7 @@ export function createApp(ctx: Ctx): Hono<AppEnv> {
       } else {
         token = c.req.header("x-csrf-token");
       }
-      if (!checkCsrf(ctx, c, session, token)) {
+      if (!external && !checkCsrf(ctx, c, session, token)) {
         return c.var.render(c.var.t("err.csrf"), <p class="notice bad">{c.var.t("err.csrf")}</p>, { status: 403, noindex: true });
       }
     }
