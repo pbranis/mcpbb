@@ -9,6 +9,7 @@ import { excerpt } from "../lib/markdown.js";
 import { t } from "../lib/i18n.js";
 import { safeEqual } from "../lib/util.js";
 import { postPath } from "./urls.js";
+import { canReadForum } from "./access.js";
 import type { Ctx, Post, Topic, User } from "./types.js";
 
 export function unsubscribeSig(ctx: Ctx, kind: "t" | "f", userId: number, id: number): string {
@@ -33,7 +34,7 @@ export function notifyNewPost(ctx: Ctx, topic: Topic, post: Post, isNewTopic: bo
     `SELECT u.* FROM subscriptions s JOIN users u ON u.id = s.user_id
       WHERE s.topic_id = ? AND u.id <> ? AND u.status = 'active' AND u.email_verified = 1 AND u.email IS NOT NULL`,
     topic.id, post.user_id ?? 0,
-  );
+  ).filter((u) => canReadForum(ctx, u, topic.forum_id));
   for (const u of recipients) {
     const loc = localeOf(ctx, u);
     const unsub = unsubscribeUrl(ctx, "t", u.id, topic.id);
@@ -51,7 +52,7 @@ export function notifyNewPost(ctx: Ctx, topic: Topic, post: Post, isNewTopic: bo
       `SELECT u.* FROM forum_subscriptions s JOIN users u ON u.id = s.user_id
         WHERE s.forum_id = ? AND u.id <> ? AND u.status = 'active' AND u.email_verified = 1 AND u.email IS NOT NULL`,
       forum.id, post.user_id ?? 0,
-    );
+    ).filter((u) => canReadForum(ctx, u, topic.forum_id));
     for (const u of fans) {
       if (sent.has(u.id)) continue;
       const loc = localeOf(ctx, u);
@@ -66,13 +67,20 @@ export function notifyNewPost(ctx: Ctx, topic: Topic, post: Post, isNewTopic: bo
   }
 }
 
-function moderatorAddresses(ctx: Ctx): { email: string; locale: string }[] {
+/** Who hears about a post waiting or reported: the fixed list or the board's moderators, plus the forum's own moderators. */
+function moderatorAddresses(ctx: Ctx, forumId: number): { email: string; locale: string }[] {
   const fixed = ctx.settings.get("moderation.notify").split(/[\s,;]+/).filter((e) => e.includes("@"));
   const dflt = ctx.settings.get("board.locale");
-  if (fixed.length) return fixed.map((email) => ({ email, locale: dflt }));
-  return ctx.db
-    .all<User>("SELECT * FROM users WHERE role IN ('admin', 'moderator') AND status = 'active' AND email IS NOT NULL")
+  const forumMods = ctx.db
+    .all<User>("SELECT u.* FROM forum_moderators m JOIN users u ON u.id = m.user_id WHERE m.forum_id = ? AND u.status = 'active' AND u.email IS NOT NULL", forumId)
     .map((u) => ({ email: u.email!, locale: localeOf(ctx, u) }));
+  const board = fixed.length
+    ? fixed.map((email) => ({ email, locale: dflt }))
+    : ctx.db
+      .all<User>("SELECT * FROM users WHERE role IN ('admin', 'moderator') AND status = 'active' AND email IS NOT NULL")
+      .map((u) => ({ email: u.email!, locale: localeOf(ctx, u) }));
+  const seen = new Set<string>();
+  return [...board, ...forumMods].filter((m) => !seen.has(m.email.toLowerCase()) && seen.add(m.email.toLowerCase()));
 }
 
 export function notifyModerators(
@@ -81,7 +89,7 @@ export function notifyModerators(
   d: { topic: Topic; post: Post; reason?: string; reporter?: string },
 ): void {
   const base = ctx.config.publicUrl;
-  for (const m of moderatorAddresses(ctx)) {
+  for (const m of moderatorAddresses(ctx, d.topic.forum_id)) {
     if (kind === "pending") {
       ctx.mail.enqueue({
         to: m.email,

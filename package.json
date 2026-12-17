@@ -1,7 +1,7 @@
 {
   "name": "mcpbb",
   "version": "0.1.0",
-  "description": "A modern, lightweight discussion forum with a built-in MCP server. Drop-in replacement for PunBB and FluxBB, with a one-command import.",
+  "description": "A modern, lightweight discussion forum with a built-in MCP server. Drop-in replacement for PunBB, FluxBB and phpBB, with a one-command import.",
   "scripts": {
     "dev": "tsx watch --clear-screen=false src/cli/index.ts serve",
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
@@ -14,6 +14,7 @@
     "bulletin-board",
     "punbb",
     "fluxbb",
+    "phpbb",
     "mcp",
     "model-context-protocol",
     "sqlite"
@@ -22,15 +23,19 @@
   "license": "MIT",
   "dependencies": {
     "@hono/node-server": "^1.19.19",
+    "@noble/hashes": "^2.5.0",
+    "bcryptjs": "^3.0.3",
     "hono": "^4.13.23",
     "markdown-it": "^14.3.3",
     "mysql2": "^3.24.6",
-    "nodemailer": "^7.0.13"
+    "nodemailer": "^7.0.13",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^22.20.7",
     "@types/nodemailer": "^7.0.12",
+    "@types/pg": "^8.23.1",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
     "vitest": "^3.2.7"

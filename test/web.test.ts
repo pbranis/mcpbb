@@ -126,6 +126,40 @@ describe("web", () => {
     expect((await b.get("/search.php?action=show_unanswered")).location).toBe("/unanswered");
   });
 
+  it("logs in with a phpBB bcrypt hash and upgrades it", async () => {
+    const { ctx, app } = setup();
+    const bcrypt = (await import("bcryptjs")).default;
+    // phpBB hashed what its request layer made of the input: htmlspecialchars, so & became &amp;
+    const stored = bcrypt.hashSync("old&amp;pass99", 4).replace(/^\$2b\$/, "$$2y$$");
+    ctx.db.run(
+      "INSERT INTO users (username, email, email_verified, password_hash, created_at, trusted) VALUES ('Old', 'old@example.com', 1, ?, 1, 1)",
+      `bcrypt$${stored}`,
+    );
+    const b = new Browser(app);
+    await login(b, "old@example.com", "old&pass99");
+    expect(getUserByName(ctx, "Old")!.password_hash!.startsWith("scrypt$")).toBe(true);
+  });
+
+  it("redirects old phpBB URLs", async () => {
+    const { ctx, app, admin, forumId } = setup();
+    const { createTopic, createReply } = await import("../src/forum/content.js");
+    const { topic } = createTopic(ctx, admin, "cli", { forumId, subject: "Old topic", body: "x" });
+    const replies = Array.from({ length: 30 }, (_, i) => createReply(ctx, admin, "cli", { topicId: topic.id, body: `reply ${i}` }));
+    const b = new Browser(app);
+    expect((await b.get(`/viewtopic.php?f=${forumId}&t=${topic.id}`)).location).toBe(`/topic/${topic.id}/old-topic`);
+    // ?start= counts posts; the 27th post (offset 26) is on mcpBB's second page of 25
+    expect((await b.get(`/viewtopic.php?t=${topic.id}&start=26`)).location).toBe(`/topic/${topic.id}/old-topic?page=2#p${replies[25].id}`);
+    expect((await b.get(`/viewtopic.php?p=${replies[0].id}#p${replies[0].id}`)).location).toBe(`/topic/${topic.id}/old-topic#p${replies[0].id}`);
+    expect((await b.get(`/viewforum.php?f=${forumId}&start=0`)).location).toBe(`/forum/${forumId}/engines`);
+    expect((await b.get(`/memberlist.php?mode=viewprofile&u=${admin.id}`)).location).toBe(`/user/${admin.id}`);
+    expect((await b.get(`/posting.php?mode=quote&p=${replies[1].id}`)).location).toBe(`/topic/${topic.id}/reply?quote=${replies[1].id}`);
+    expect((await b.get(`/feed.php?t=${topic.id}`)).location).toBe(`/topic/${topic.id}/feed.xml`);
+    expect((await b.get(`/app.php/feed/forum/${forumId}`)).location).toBe(`/forum/${forumId}/feed.xml`);
+    expect((await b.get("/ucp.php?mode=sendpassword")).location).toBe("/reset");
+    expect((await b.get("/search.php?search_id=unanswered")).location).toBe("/unanswered");
+    expect((await b.get("/viewtopic.php?t=99999")).status).toBe(404);
+  });
+
   it("keeps admin pages for admins only", async () => {
     const { ctx, app } = setup();
     createUser(ctx, { username: "Carol", email: "carol@example.com", password: "carolpass1", emailVerified: true });

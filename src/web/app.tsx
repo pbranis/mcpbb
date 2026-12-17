@@ -10,6 +10,7 @@ import { mcpRoutes } from "../mcp/routes.js";
 import type { AppEnv } from "./env.js";
 import { Layout } from "./layout.js";
 import { accountRoutes } from "./routes/account.js";
+import { messageRoutes } from "./routes/messages.js";
 import { adminRoutes } from "./routes/admin.js";
 import { authRoutes } from "./routes/auth.js";
 import { miscRoutes } from "./routes/misc.js";
@@ -69,8 +70,8 @@ export function createApp(ctx: Ctx): Hono<AppEnv> {
     c.set("t", translator(locale));
     c.set("lx", new Labels(ctx, locale));
     c.set("csrf", machine ? "" : csrfToken(ctx, c, session));
-    c.set("render", (title: string, body: Child, opts?: { status?: number; noindex?: boolean; layout?: "app" | "plain" }) =>
-      c.html(<Layout ctx={ctx} c={c} title={title} noindex={opts?.noindex} layout={opts?.layout}>{body}</Layout>, (opts?.status ?? 200) as any),
+    c.set("render", (title: string, body: Child, opts?: { status?: number; noindex?: boolean; layout?: "app" | "plain"; description?: string; canonical?: string }) =>
+      c.html(<Layout ctx={ctx} c={c} title={title} noindex={opts?.noindex} layout={opts?.layout} description={opts?.description} canonical={opts?.canonical}>{body}</Layout>, (opts?.status ?? 200) as any),
     );
 
     if (c.req.method === "POST" && !machine) {
@@ -122,6 +123,7 @@ export function createApp(ctx: Ctx): Hono<AppEnv> {
   app.route("/", mcpRoutes(ctx));
   app.route("/", authRoutes(ctx));
   app.route("/", accountRoutes(ctx));
+  app.route("/", messageRoutes(ctx));
   app.route("/", moderationRoutes(ctx));
   app.route("/", adminRoutes(ctx));
   app.route("/", postingRoutes(ctx));
@@ -139,7 +141,7 @@ export function createApp(ctx: Ctx): Hono<AppEnv> {
     const t = c.var.t ?? translator("en");
     if (err instanceof ForumError) {
       if (err.code === "unauthorized" && c.req.method === "GET" && (c.var as any).render) {
-        return c.redirect(`/login?next=${encodeURIComponent(c.req.path)}`);
+        return c.redirect(`/login?next=${encodeURIComponent(c.req.path + new URL(c.req.url).search)}`);
       }
       if (!(c.var as any).render) return c.json({ error: err.code, message: err.message }, err.status as any);
       const title = err.code === "not_found" ? t("err.not_found") : t("err.generic");

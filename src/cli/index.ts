@@ -2,8 +2,12 @@
  * mcpbb command line.
  *
  *   mcpbb serve
- *   mcpbb import <dump.sql[.gz] | mysql://user:pass@host/db> [--prefix punbb_] [--skip-inactive-days 365]
+ *   mcpbb import <source> [--prefix punbb_] [--skip-inactive-days 365]
  *                [--exclude decisions.json] [--replace] [--no-audit] [--allow-domains a.com,b.org]
+ *                [--board-dir /var/www/oldforum]   avatars, and phpBB attachments (or --attachments <files dir>)
+ *                source: a mysqldump or pg_dump file (.sql / .sql.gz), an SQLite database file,
+ *                mysql://user:pass@host/db or postgres://user:pass@host/db
+ *                PunBB 1.2–1.4, FluxBB 1.4–1.5 or phpBB 3.0–3.3, detected from the tables
  *   mcpbb spam-audit                    score users and posts, fill the review list (/admin/spam)
  *   mcpbb spam-export <file.json>       save the spam decisions (to re-apply on a fresh import)
  *   mcpbb spam-apply                    delete everything marked as spam
@@ -30,7 +34,7 @@ import { LOCALIZED_SETTINGS, SETTING_DEFAULTS, type LocalizedSetting, type Setti
 import { SUPPORTED_LOCALES } from "../lib/i18n.js";
 import { cleanTexts, parseTexts } from "../forum/l10n.js";
 import { applySpamDecisions, exportDecisions, spamAudit } from "../lib/spam.js";
-import { importForum } from "./import/punbb.js";
+import { importForum } from "./import/index.js";
 
 function parseArgs(argv: string[]) {
   const pos: string[] = [];
@@ -58,7 +62,7 @@ async function main() {
       return;
 
     case "import": {
-      if (!pos[0]) throw new Error("usage: mcpbb import <dump.sql[.gz] | mysql://…>");
+      if (!pos[0]) throw new Error("usage: mcpbb import <dump.sql[.gz] | forum.sqlite | mysql://… | postgres://…>");
       const ctx = createContext();
       const exclude = opts.exclude ? JSON.parse(readFileSync(opts.exclude, "utf8")) : undefined;
       const report = await importForum(ctx.db, {
@@ -69,6 +73,10 @@ async function main() {
         replace: opts.replace === "1",
         audit: opts["no-audit"] !== "1",
         allowDomains: [new URL(ctx.config.publicUrl).hostname, ...(opts["allow-domains"] ?? "").split(",").filter(Boolean)],
+        attachmentsDir: opts.attachments,
+        boardDir: opts["board-dir"],
+        uploadsDir: ctx.config.uploadsDir,
+        uploadTypes: ctx.config.uploads.types,
         log: (m: string) => console.log(m),
       });
       ctx.settings.invalidate();

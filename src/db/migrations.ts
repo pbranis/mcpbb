@@ -280,4 +280,92 @@ ALTER TABLE categories ADD COLUMN i18n TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE forums ADD COLUMN i18n TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE posts ADD COLUMN spam_reasons TEXT;
 `,
+  // 3: subforums, private forums, forum moderators, signatures, avatars, polls, private messages
+  `
+ALTER TABLE forums ADD COLUMN parent_id INTEGER REFERENCES forums(id) ON DELETE SET NULL;
+-- public: everyone; members: signed-in members; groups: members of the forum's groups.
+-- Admins, moderators and the forum's own moderators always read it.
+ALTER TABLE forums ADD COLUMN access TEXT NOT NULL DEFAULT 'public' CHECK (access IN ('public', 'members', 'groups'));
+CREATE INDEX forums_parent ON forums(parent_id);
+
+CREATE TABLE groups (
+  id          INTEGER PRIMARY KEY,
+  name        TEXT NOT NULL COLLATE NOCASE UNIQUE,
+  description TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL
+);
+CREATE TABLE group_members (
+  group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (group_id, user_id)
+);
+CREATE INDEX group_members_user ON group_members(user_id);
+CREATE TABLE forum_groups (
+  forum_id INTEGER NOT NULL REFERENCES forums(id) ON DELETE CASCADE,
+  group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  PRIMARY KEY (forum_id, group_id)
+);
+-- members who moderate single forums (global moderators have role = 'moderator')
+CREATE TABLE forum_moderators (
+  forum_id INTEGER NOT NULL REFERENCES forums(id) ON DELETE CASCADE,
+  user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (forum_id, user_id)
+);
+CREATE INDEX forum_moderators_user ON forum_moderators(user_id);
+
+-- signature: Markdown source and rendered HTML; avatar: file name under uploads/avatars/
+ALTER TABLE users ADD COLUMN signature TEXT;
+ALTER TABLE users ADD COLUMN signature_html TEXT;
+ALTER TABLE users ADD COLUMN avatar TEXT;
+
+-- topics.sticky: 0 normal, 1 pinned in its forum, 2 announcement pinned in every forum
+
+CREATE TABLE polls (
+  topic_id     INTEGER PRIMARY KEY REFERENCES topics(id) ON DELETE CASCADE,
+  question     TEXT NOT NULL,
+  max_choices  INTEGER NOT NULL DEFAULT 1,
+  ends_at      INTEGER,
+  allow_change INTEGER NOT NULL DEFAULT 0,
+  created_at   INTEGER NOT NULL
+);
+CREATE TABLE poll_options (
+  id       INTEGER PRIMARY KEY,
+  topic_id INTEGER NOT NULL REFERENCES polls(topic_id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  text     TEXT NOT NULL,
+  -- the count; poll_votes says who voted (imported totals may include voters who were not imported)
+  votes    INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX poll_options_topic ON poll_options(topic_id, position);
+CREATE TABLE poll_votes (
+  topic_id   INTEGER NOT NULL REFERENCES polls(topic_id) ON DELETE CASCADE,
+  option_id  INTEGER NOT NULL REFERENCES poll_options(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (topic_id, user_id, option_id)
+);
+
+-- private messages: one row per message, one row per recipient
+CREATE TABLE messages (
+  id             INTEGER PRIMARY KEY,
+  thread_id      INTEGER NOT NULL,         -- id of the conversation's first message
+  sender_id      INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  sender_name    TEXT NOT NULL,
+  subject        TEXT NOT NULL,
+  body           TEXT NOT NULL,            -- Markdown source
+  html           TEXT NOT NULL,
+  created_at     INTEGER NOT NULL,
+  sender_deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX messages_thread ON messages(thread_id, id);
+CREATE INDEX messages_sender ON messages(sender_id, id);
+CREATE TABLE message_recipients (
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  read_at    INTEGER,
+  deleted    INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (message_id, user_id)
+);
+CREATE INDEX message_recipients_user ON message_recipients(user_id, deleted, read_at);
+`,
 ];

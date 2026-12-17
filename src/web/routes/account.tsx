@@ -11,6 +11,8 @@ import { Callout, ErrorBox, Hidden, Time } from "../layout.js";
 import { Empty, PageHead, SettingsSection } from "../components.js";
 import { Icon } from "../icons.js";
 import { issueToken } from "../security.js";
+import { AVATAR_MAX_BYTES, removeAvatar, saveAvatar, setSignature, SIGNATURE_LIMITS } from "../../forum/profile.js";
+import { Avatar } from "../icons.js";
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
@@ -57,6 +59,37 @@ export function accountRoutes(ctx: Ctx) {
               <div class="card-foot"><button class="btn btn-primary">{t("admin.save")}</button></div>
             </form>
           </SettingsSection>
+
+          {(ctx.settings.bool("avatars.enabled") || ctx.settings.bool("signatures.enabled")) && (
+            <SettingsSection title={t("profile.look")} desc={t("profile.look_desc")}>
+              {ctx.settings.bool("avatars.enabled") && (
+                <form method="post" action="/settings/avatar" class="card" enctype="multipart/form-data">
+                  <Hidden c={c} />
+                  <div class="row-form">
+                    <Avatar name={u.username} size={56} file={u.avatar} />
+                    <label class="field grow"><span class="label">{t("profile.avatar")}</span>
+                      <input type="file" name="avatar" accept="image/png,image/jpeg,image/gif,image/webp" />
+                      <span class="help">{t("profile.avatar_help", { kb: Math.round(AVATAR_MAX_BYTES / 1024) })}</span>
+                    </label>
+                  </div>
+                  <div class="card-foot">
+                    {u.avatar && <button class="btn btn-ghost" name="remove" value="1">{t("editor.remove")}</button>}
+                    <button class="btn btn-secondary">{t("profile.avatar_upload")}</button>
+                  </div>
+                </form>
+              )}
+              {ctx.settings.bool("signatures.enabled") && (
+                <form method="post" action="/settings/signature" class="card">
+                  <Hidden c={c} />
+                  <label class="field"><span class="label">{t("profile.signature")}</span>
+                    <textarea name="signature" rows={3} maxlength={SIGNATURE_LIMITS.chars}>{u.signature ?? ""}</textarea>
+                    <span class="help">{t("profile.signature_help", { chars: SIGNATURE_LIMITS.chars, lines: SIGNATURE_LIMITS.lines })}{!u.trusted && <> {t("profile.signature_untrusted")}</>}</span>
+                  </label>
+                  <div class="card-foot"><button class="btn btn-secondary">{t("admin.save")}</button></div>
+                </form>
+              )}
+            </SettingsSection>
+          )}
 
           <SettingsSection title={t("profile.email_section")} desc={t("profile.email_desc")}>
             <form method="post" action="/settings/email" class="card">
@@ -160,6 +193,39 @@ export function accountRoutes(ctx: Ctx) {
       "UPDATE users SET locale = ?, notify_replies = ? WHERE id = ?",
       SUPPORTED_LOCALES.includes(locale) ? locale : null, str(body.notify_replies) === "1" ? 1 : 0, u.id,
     );
+    return c.redirect("/settings?notice=profile.saved");
+  });
+
+  app.post("/settings/avatar", async (c) => {
+    const u = c.var.user!;
+    if (!ctx.settings.bool("avatars.enabled")) throw new ForumError("forbidden", "forbidden");
+    const body = await c.req.parseBody();
+    if (str(body.remove) === "1") {
+      removeAvatar(ctx, u.id);
+      return c.redirect("/settings?notice=profile.saved");
+    }
+    const f = body.avatar;
+    if (!f || typeof f === "string" || f.size === 0) return c.redirect("/settings");
+    if (!limiter.hit(`avatar:${u.id}`, 10, 3600)) return page(c, { error: c.var.t("err.rate_limited") }, 429);
+    try {
+      saveAvatar(ctx, u.id, new Uint8Array(await f.arrayBuffer()));
+    } catch (e) {
+      if (e instanceof ForumError) return page(c, { error: c.var.t(`err.${e.message}`) }, e.status);
+      throw e;
+    }
+    return c.redirect("/settings?notice=profile.saved");
+  });
+
+  app.post("/settings/signature", async (c) => {
+    const u = c.var.user!;
+    if (!ctx.settings.bool("signatures.enabled")) throw new ForumError("forbidden", "forbidden");
+    const body = await c.req.parseBody();
+    try {
+      setSignature(ctx, u, str(body.signature));
+    } catch (e) {
+      if (e instanceof ForumError) return page(c, { error: c.var.t(`err.${e.message}`) }, e.status);
+      throw e;
+    }
     return c.redirect("/settings?notice=profile.saved");
   });
 

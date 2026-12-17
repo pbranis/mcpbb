@@ -10,7 +10,7 @@ CREATE TABLE `pun_config` (
   PRIMARY KEY (`conf_name`)
 ) ENGINE=MyISAM DEFAULT CHARSET=utf8mb3;
 LOCK TABLES `pun_config` WRITE;
-INSERT INTO `pun_config` VALUES ('o_cur_version','1.4.4'),('o_board_title','Test Board'),('o_board_desc','<p>Desc &amp; more</p>'),('o_announcement','1'),('o_announcement_message','Hello <b>all</b>'),('o_regs_allow','1'),('o_default_user_group','3');
+INSERT INTO `pun_config` VALUES ('o_cur_version','1.4.4'),('o_board_title','Test Board'),('o_board_desc','<p>Desc &amp; more</p>'),('o_announcement','1'),('o_announcement_message','Hello <b>all</b>'),('o_regs_allow','1'),('o_default_user_group','3'),('o_avatars','1'),('o_avatars_dir','img/avatars');
 UNLOCK TABLES;
 
 CREATE TABLE `pun_extensions` (
@@ -26,7 +26,7 @@ CREATE TABLE `pun_groups` (
   `g_moderator` tinyint(1) NOT NULL DEFAULT 0,
   PRIMARY KEY (`g_id`)
 ) ENGINE=MyISAM;
-INSERT INTO `pun_groups` (`g_id`, `g_title`, `g_user_title`, `g_moderator`) VALUES (1,'Administrators','Administrator',0),(2,'Guest',NULL,0),(3,'Members',NULL,0),(4,'Moderators','Moderator',1);
+INSERT INTO `pun_groups` (`g_id`, `g_title`, `g_user_title`, `g_moderator`) VALUES (1,'Administrators','Administrator',0),(2,'Guest',NULL,0),(3,'Members',NULL,0),(4,'Moderators','Moderator',1),(5,'Beta testers',NULL,0);
 
 CREATE TABLE `pun_users` (
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
@@ -56,7 +56,7 @@ INSERT INTO `pun_users` VALUES (6,3,'lurker','x',NULL,'lurker@example.org',NULL,
 INSERT INTO `pun_users` VALUES (7,0,'neveractive','x',NULL,'inactive@example.org',NULL,NULL,NULL,0,'English',0,1250000000,'10.0.0.6',0,NULL);
 INSERT INTO `pun_users` VALUES (8,3,'Alice','x',NULL,'ALICE@example.org',NULL,NULL,NULL,0,'English',0,4102444800,'10.0.0.7',0,NULL);
 INSERT INTO `pun_users` VALUES (9,3,'bannedguy','x',NULL,'b@example.org',NULL,NULL,NULL,0,'English',1,1200000300,'10.0.0.8',0,NULL);
-INSERT INTO `pun_users` VALUES (10,3,'JiÅ™Ã­','x',NULL,'jiri@example.org',NULL,NULL,NULL,0,'German',0,4102444800,'10.0.0.9',0,NULL);
+INSERT INTO `pun_users` VALUES (10,5,'JiÅ™Ã­','x',NULL,'jiri@example.org',NULL,NULL,NULL,0,'German',0,4102444800,'10.0.0.9',0,NULL);
 
 CREATE TABLE `pun_categories` (
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
@@ -75,9 +75,10 @@ CREATE TABLE `pun_forums` (
   `num_posts` mediumint(8) unsigned NOT NULL DEFAULT 0,
   `disp_position` int(10) NOT NULL DEFAULT 0,
   `cat_id` int(10) unsigned NOT NULL DEFAULT 0,
+  `moderators` text DEFAULT NULL,
   PRIMARY KEY (`id`)
 ) ENGINE=MyISAM;
-INSERT INTO `pun_forums` VALUES (1,'Support','Ask <i>anything</i>',NULL,99,99,1,1),(2,'Old site','',  'http://example.org/',0,0,2,1),(3,'Staff only','Private',NULL,1,1,3,1);
+INSERT INTO `pun_forums` VALUES (1,'Support','Ask <i>anything</i>',NULL,99,99,1,1,'a:1:{s:5:\"alice\";i:3;}'),(2,'Old site','',  'http://example.org/',0,0,2,1,NULL),(3,'Staff only','Private',NULL,1,1,3,1,NULL);
 
 CREATE TABLE `pun_forum_perms` (
   `group_id` int(10) NOT NULL DEFAULT 0,
@@ -87,7 +88,7 @@ CREATE TABLE `pun_forum_perms` (
   `post_topics` tinyint(1) NOT NULL DEFAULT 1,
   PRIMARY KEY (`group_id`,`forum_id`)
 ) ENGINE=MyISAM;
-INSERT INTO `pun_forum_perms` VALUES (2,3,0,0,0),(3,3,0,0,0);
+INSERT INTO `pun_forum_perms` VALUES (2,3,0,0,0),(3,3,0,0,0),(5,3,1,1,1);
 
 CREATE TABLE `pun_topics` (
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
@@ -168,3 +169,18 @@ CREATE TABLE `pun_reports` (
 INSERT INTO `pun_reports` VALUES (1,102,10,1,3,1300000400,'spam link',1300000500,2),(2,100,10,1,5,1300000400,'great post, visit [url=http://casino.example/]my site[/url]',NULL,NULL),(3,999,10,1,3,1300000400,'gone',NULL,NULL);
 /*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;
 -- Dump completed
+
+CREATE TABLE `pun_pun_pm_messages` (
+  `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
+  `sender_id` int(10) unsigned NOT NULL DEFAULT 0,
+  `receiver_id` int(10) unsigned NOT NULL DEFAULT 0,
+  `lastedited_at` int(10) unsigned NOT NULL DEFAULT 0,
+  `read_at` int(10) unsigned NOT NULL DEFAULT 0,
+  `subject` varchar(255) NOT NULL DEFAULT '',
+  `body` text,
+  `status` varchar(9) NOT NULL DEFAULT 'draft',
+  `deleted_by_sender` tinyint(1) NOT NULL DEFAULT 0,
+  `deleted_by_receiver` tinyint(1) NOT NULL DEFAULT 0,
+  PRIMARY KEY (`id`)
+) ENGINE=MyISAM;
+INSERT INTO `pun_pun_pm_messages` VALUES (1,3,4,1300000600,1300000700,'Hi bob','[b]Hello[/b] there','read',0,0),(2,4,3,1300000800,0,'Re: Hi bob','Hi','delivered',1,0),(3,3,4,1300000900,0,'draft','unfinished','draft',0,0);

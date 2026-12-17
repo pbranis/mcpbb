@@ -1,5 +1,5 @@
 /**
- * BBCode (PunBB / FluxBB dialect) → Markdown, for imported posts.
+ * BBCode (PunBB / FluxBB / phpBB dialects) → Markdown, for imported posts.
  *
  * The output is meant to render like the original post through
  * lib/markdown.ts (CommonMark, raw HTML off, breaks on): plain text is
@@ -14,7 +14,7 @@ type Node =
 
 const TAGS = new Set([
   "b", "i", "u", "s", "del", "ins", "em", "h", "color", "colour", "url", "email", "img",
-  "quote", "code", "list", "*", "topic", "post", "forum", "user",
+  "quote", "code", "list", "*", "topic", "post", "forum", "user", "size", "attachment",
 ]);
 
 const TAG_RE = /\[(\/?)([a-z]+|\*)(?:=("[^"]*"|'[^']*'|[^\]]*))?\]/gi;
@@ -255,6 +255,9 @@ function renderTag(n: Extract<Node, { kind: "tag" }>, ctx: Ctx, out: string, lin
     case "ins":
     case "color":
     case "colour":
+    case "size":
+    // phpBB inline attachment: the file is listed under the post, its name stays in the text
+    case "attachment":
       return passthrough();
     case "h": {
       const text = render(n.children, ctx).replace(/\s*\n\s*/g, " ").trim();
@@ -301,7 +304,8 @@ function renderTag(n: Extract<Node, { kind: "tag" }>, ctx: Ctx, out: string, lin
       return headingPrefix(out) + lines.map((l) => (l ? `> ${l}` : ">")).join("\n") + "\n\n";
     }
     case "list": {
-      const ordered = n.arg !== null && n.arg !== "";
+      // [list=1], [list=a], [list=i]; phpBB's [list=disc|circle|square] stay bullets
+      const ordered = n.arg !== null && n.arg !== "" && !/^(disc|circle|square)$/i.test(n.arg);
       let lead = "";
       const items: string[] = [];
       for (const c of n.children) {

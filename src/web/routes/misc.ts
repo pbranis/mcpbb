@@ -1,6 +1,6 @@
 /**
  * Feeds, sitemap, robots, static files, attachments and redirects from
- * PunBB / FluxBB URLs (so links all over the internet keep working).
+ * PunBB / FluxBB / phpBB URLs (so links all over the internet keep working).
  */
 import { Hono } from "hono";
 import { createReadStream, existsSync, statSync } from "node:fs";
@@ -8,6 +8,8 @@ import { extname, join, normalize, sep } from "node:path";
 import { Readable } from "node:stream";
 import { getAttachment } from "../../forum/attachments.js";
 import { getForum, getTopic, locatePost } from "../../forum/content.js";
+import { canModerate, readableForumSql } from "../../forum/access.js";
+import { avatarsDir } from "../../forum/profile.js";
 import { ForumError, isMod, type Ctx } from "../../forum/types.js";
 import { forumPath, postPath, topicPath, userPath } from "../../forum/urls.js";
 import { escapeXml } from "../../lib/text.js";
@@ -42,14 +44,19 @@ export function miscRoutes(ctx: Ctx, publicDir: string) {
     ctx.config.themeDir && existsSync(join(ctx.config.themeDir, "favicon.ico")) ? sendFile(c, ctx.config.themeDir, "favicon.ico") : sendFile(c, publicDir, "favicon.svg"),
   );
 
+  // profile pictures: public, names are random per upload so they can be cached for long
+  app.get("/avatars/:file{[\\w.-]+}", (c) => sendFile(c, avatarsDir(ctx), c.req.param("file"), 30 * 86400));
+
   // ------------------------------------------------------------------ attachments
   app.get("/attachments/:id/:name?", (c) => {
     const a = getAttachment(ctx, Number(c.req.param("id")));
     if (!a) throw new ForumError("not_found", "not_found");
     if (a.post_id) {
-      const p = ctx.db.get<{ topic_id: number; status: string; user_id: number | null }>("SELECT topic_id, status, user_id FROM posts WHERE id = ?", a.post_id);
+      const p = ctx.db.get<{ topic_id: number; status: string; user_id: number | null; forum_id: number }>(
+        "SELECT p.topic_id, p.status, p.user_id, t.forum_id FROM posts p JOIN topics t ON t.id = p.topic_id WHERE p.id = ?", a.post_id,
+      );
       const viewer = c.var.user;
-      const visible = p && (p.status === "visible" || isMod(viewer) || (p.status === "pending" && viewer && p.user_id === viewer.id));
+      const visible = p && (p.status === "visible" || canModerate(ctx, viewer, p.forum_id) || (p.status === "pending" && viewer && p.user_id === viewer.id));
       if (!visible) throw new ForumError("not_found", "not_found");
       getTopic(ctx, viewer, p!.topic_id);
     } else if (!c.var.user || (c.var.user.id !== a.user_id && !isMod(c.var.user))) {
@@ -73,7 +80,7 @@ export function miscRoutes(ctx: Ctx, publicDir: string) {
     const rows = ctx.db.all<{ id: number; author_name: string; html: string; created_at: number; edited_at: number | null; subject: string; is_first: number }>(
       `SELECT p.id, p.author_name, p.html, p.created_at, p.edited_at, t.subject, (t.first_post_id = p.id) AS is_first
          FROM posts p JOIN topics t ON t.id = p.topic_id
-        WHERE p.status = 'visible' AND t.status = 'visible' AND ${where}
+        WHERE p.status = 'visible' AND t.status = 'visible' AND ${readableForumSql(ctx, null, "t.forum_id")} AND ${where}
         ORDER BY p.id DESC LIMIT 30`,
       ...params,
     );
@@ -101,7 +108,7 @@ ${entries}
 
   app.get("/feed.xml", (c) => feed(c, ctx.settings.get("board.title"), "/feed.xml", "/", "1", []));
   app.get("/forum/:id/feed.xml", (c) => {
-    const f = getForum(ctx, Number(c.req.param("id")));
+    const f = getForum(ctx, null, Number(c.req.param("id")));
     return feed(c, `${f.name} · ${ctx.settings.get("board.title")}`, `/forum/${f.id}/feed.xml`, forumPath(f), "t.forum_id = ?", [f.id]);
   });
   app.get("/topic/:id/feed.xml", (c) => {
@@ -122,15 +129,16 @@ ${entries}
     if (ctx.config.noindex) return c.text("User-agent: *\nDisallow: /\n");
     return c.text(
       ["User-agent: *", "Disallow: /search", "Disallow: /login", "Disallow: /register", "Disallow: /reset", "Disallow: /admin", "Disallow: /moderation",
-        "Disallow: /settings", "Disallow: /oauth/", "Disallow: /mcp", "Disallow: /*/reply", "Disallow: /*/edit", "Disallow: /*/report", "Disallow: /*/new",
+        "Disallow: /settings", "Disallow: /messages", "Disallow: /oauth/", "Disallow: /mcp", "Disallow: /*/reply", "Disallow: /*/edit", "Disallow: /*/report", "Disallow: /*/new",
         "", `Sitemap: ${base}/sitemap.xml`, ""].join("\n"),
     );
   });
 
   app.get("/sitemap.xml", (c) => {
-    const forums = ctx.db.all<{ id: number; slug: string; last_post_at: number | null }>("SELECT id, slug, last_post_at FROM forums");
+    // only what guests may read
+    const forums = ctx.db.all<{ id: number; slug: string; last_post_at: number | null }>(`SELECT id, slug, last_post_at FROM forums f WHERE ${readableForumSql(ctx, null, "f.id")}`);
     const topics = ctx.db.all<{ id: number; slug: string; last_post_at: number | null; num_replies: number }>(
-      "SELECT id, slug, last_post_at, num_replies FROM topics WHERE status = 'visible' ORDER BY last_post_at DESC LIMIT 45000",
+      `SELECT id, slug, last_post_at, num_replies FROM topics t WHERE status = 'visible' AND ${readableForumSql(ctx, null, "t.forum_id")} ORDER BY last_post_at DESC LIMIT 45000`,
     );
     const per = ctx.settings.int("posts.per_page");
     const url = (loc: string, ts: number | null) => `<url><loc>${escapeXml(base + loc)}</loc>${ts ? `<lastmod>${new Date(ts * 1000).toISOString().slice(0, 10)}</lastmod>` : ""}</url>`;
@@ -144,53 +152,94 @@ ${entries}
     });
   });
 
-  // ------------------------------------------------------------------ PunBB / FluxBB URLs
+  // ------------------------------------------------------------------ PunBB / FluxBB / phpBB URLs
+  // PunBB and FluxBB use ?id= with ?p= as the page; phpBB uses ?t= / ?f= with ?start= as an offset and ?p= for a post
   const q = (c: C, k: string) => c.req.query(k) ?? "";
   const num = (s: string) => (/^\d+$/.test(s) ? Number(s) : 0);
   const pageOf = (c: C) => Math.max(1, num(q(c, "p")) || 1);
-  const topicUrl = (id: number, page = 1) => {
+  // a guest following a link into a private forum is sent to the login (the error handler does that); anything else missing is a 404
+  const missing = (e: unknown) => {
+    if (e instanceof ForumError && e.code === "unauthorized") throw e;
+    return null;
+  };
+  const topicUrl = (c: C, id: number, page = 1) => {
     try {
-      return topicPath(getTopic(ctx, null, id), page);
-    } catch {
-      return null;
+      return topicPath(getTopic(ctx, c.var.user, id), page);
+    } catch (e) {
+      return missing(e);
     }
   };
-  const postUrl = (id: number) => {
+  const postUrl = (c: C, id: number) => {
     try {
-      const { topic, page } = locatePost(ctx, null, id, ctx.settings.int("posts.per_page"));
+      const { topic, page } = locatePost(ctx, c.var.user, id, ctx.settings.int("posts.per_page"));
       return `${topicPath(topic, page)}#p${id}`;
-    } catch {
-      return null;
+    } catch (e) {
+      return missing(e);
     }
   };
-  const forumUrl = (id: number, page = 1) => {
+  const forumUrl = (c: C, id: number, page = 1) => {
     try {
-      return forumPath(getForum(ctx, id)) + (page > 1 ? `?page=${page}` : "");
-    } catch {
-      return null;
+      return forumPath(getForum(ctx, c.var.user, id)) + (page > 1 ? `?page=${page}` : "");
+    } catch (e) {
+      return missing(e);
     }
   };
   const go = (c: C, url: string | null) => (url ? c.redirect(url, 301) : c.notFound());
 
   app.get("/index.php", (c) => c.redirect("/", 301));
-  app.get("/viewforum.php", (c) => go(c, forumUrl(num(q(c, "id")), pageOf(c))));
+  /** phpBB ?start=N: the topic page that holds the topic's (N+1)th post */
+  const topicAt = (c: C, id: number, start: number) => {
+    if (!start) return topicUrl(c, id);
+    const pid = ctx.db.value<number>("SELECT id FROM posts WHERE topic_id = ? AND status = 'visible' ORDER BY id LIMIT 1 OFFSET ?", id, start);
+    return pid ? postUrl(c, pid) : topicUrl(c, id);
+  };
+  app.get("/viewforum.php", (c) => {
+    if (num(q(c, "f"))) return go(c, forumUrl(c, num(q(c, "f")), Math.floor(num(q(c, "start")) / ctx.settings.int("topics.per_page")) + 1));
+    return go(c, forumUrl(c, num(q(c, "id")), pageOf(c)));
+  });
   app.get("/viewtopic.php", (c) => {
-    const pid = num(q(c, "pid"));
-    if (pid) return go(c, postUrl(pid));
-    const id = num(q(c, "id"));
-    const action = q(c, "action");
+    const pid = num(q(c, "pid")) || (q(c, "id") ? 0 : num(q(c, "p")));
+    if (pid) return go(c, postUrl(c, pid));
+    const id = num(q(c, "id")) || num(q(c, "t"));
+    const action = q(c, "action") || (q(c, "view") === "unread" ? "new" : "");
     if (action === "new" || action === "last") {
       const last = ctx.db.value<number>("SELECT last_post_id FROM topics WHERE id = ? AND status = 'visible'", id);
-      if (last) return go(c, postUrl(last));
+      if (last) return go(c, postUrl(c, last));
     }
-    return go(c, topicUrl(id, pageOf(c)));
+    if (q(c, "t")) return go(c, topicAt(c, id, num(q(c, "start"))));
+    return go(c, topicUrl(c, id, pageOf(c)));
   });
+  // phpBB
+  app.get("/memberlist.php", (c) => (q(c, "mode") === "viewprofile" && num(q(c, "u")) ? c.redirect(userPath({ id: num(q(c, "u")) }), 301) : c.redirect("/", 301)));
+  app.get("/ucp.php", (c) => {
+    const to: Record<string, string> = { login: "/login", register: "/register", sendpassword: "/reset", resend_act: "/login" };
+    if (q(c, "i") === "pm" || q(c, "i") === "ucp_pm") return c.redirect(q(c, "mode") === "compose" && num(q(c, "u")) ? `/messages/new?u=${num(q(c, "u"))}` : "/messages", 301);
+    return c.redirect(to[q(c, "mode")] ?? "/settings", 301);
+  });
+  app.get("/posting.php", (c) => {
+    const mode = q(c, "mode"), t = num(q(c, "t")), p = num(q(c, "p"));
+    if (mode === "edit" && p) return c.redirect(`/post/${p}/edit`, 301);
+    const topic = t || (p ? ctx.db.value<number>("SELECT topic_id FROM posts WHERE id = ?", p) ?? 0 : 0);
+    if ((mode === "reply" || mode === "quote") && topic) return c.redirect(`/topic/${topic}/reply${mode === "quote" && p ? `?quote=${p}` : ""}`, 301);
+    if (mode === "post" && num(q(c, "f"))) return c.redirect(`/forum/${num(q(c, "f"))}/new`, 301);
+    return c.redirect("/", 301);
+  });
+  const feedTo = (c: C, kind: string, id: number) => c.redirect(id && (kind === "topic" || kind === "forum") ? `/${kind}/${id}/feed.xml` : "/feed.xml", 301);
+  app.get("/feed.php", (c) => (num(q(c, "t")) ? feedTo(c, "topic", num(q(c, "t"))) : feedTo(c, "forum", num(q(c, "f")))));
+  app.get("/app.php/feed", (c) => feedTo(c, "", 0));
+  app.get("/app.php/feed/:kind/:id{[0-9]+}", (c) => feedTo(c, c.req.param("kind"), Number(c.req.param("id"))));
+  app.get("/app.php/feed/:kind", (c) => feedTo(c, "", 0));
+  for (const p of ["/faq.php", "/viewonline.php", "/app.php/help/faq", "/app.php/help/bbcode"]) app.get(p, (c) => c.redirect("/", 301));
+  app.get("/mcp.php", (c) => c.redirect("/moderation", 301));
   app.get("/profile.php", (c) => (num(q(c, "id")) ? c.redirect(userPath({ id: num(q(c, "id")) }), 301) : c.redirect("/settings", 301)));
   app.get("/userlist.php", (c) => c.redirect("/", 301));
   app.get("/search.php", (c) => {
     const action = q(c, "action");
     if (action === "show_recent" || action === "show_24h" || action === "show_new") return c.redirect("/recent", 301);
     if (action === "show_unanswered") return c.redirect("/unanswered", 301);
+    const sid = q(c, "search_id"); // phpBB
+    if (sid === "newposts" || sid === "active_topics" || sid === "unreadposts") return c.redirect("/recent", 301);
+    if (sid === "unanswered") return c.redirect("/unanswered", 301);
     const kw = q(c, "keywords");
     return c.redirect(kw ? `/search?q=${encodeURIComponent(kw)}` : "/search", 301);
   });
@@ -219,9 +268,9 @@ ${entries}
     const m = c.req.param("sef").match(/^(forum|topic|post|user)(\d+)/)!;
     const id = Number(m[2]);
     switch (m[1]) {
-      case "forum": return go(c, forumUrl(id));
-      case "topic": return go(c, topicUrl(id));
-      case "post": return go(c, postUrl(id));
+      case "forum": return go(c, forumUrl(c, id));
+      case "topic": return go(c, topicUrl(c, id));
+      case "post": return go(c, postUrl(c, id));
       default: return c.redirect(userPath({ id }), 301);
     }
   });

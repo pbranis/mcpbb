@@ -2,6 +2,7 @@ import type { Child } from "hono/jsx";
 import { raw } from "hono/html";
 import type { Ctx, User } from "../forum/types.js";
 import type { Attachment } from "../forum/attachments.js";
+import type { Poll } from "../forum/polls.js";
 import { formStamp, HONEYPOT } from "./security.js";
 import type { C } from "./env.js";
 import { Callout, Hidden } from "./layout.js";
@@ -199,5 +200,35 @@ export function SettingsSection({ title, desc, children, id }: { title: Child; d
       </div>
       <div class="settings-body">{children}</div>
     </section>
+  );
+}
+
+/** Poll fields of the new-topic and first-post forms (collapsed until opened). */
+export function PollFields({ c, poll, values }: { c: C; poll?: Poll | null; values?: Record<string, string> }) {
+  const t = c.var.t;
+  const v = (k: string, dflt: string) => values?.[k] ?? dflt;
+  const question = v("poll_question", poll?.question ?? "");
+  const options = v("poll_options", poll?.options.map((o) => o.text).join("\n") ?? "");
+  return (
+    <details class="poll-edit card" open={!!(question || options)}>
+      <summary><Icon name="chart" size={15} /> {poll ? t("poll.edit") : t("poll.add")}</summary>
+      <label class="field"><span class="label">{t("poll.question")}</span>
+        <input class="input" type="text" name="poll_question" maxlength={255} value={question} />
+      </label>
+      <label class="field"><span class="label">{t("poll.options")}</span>
+        <textarea name="poll_options" rows={5} placeholder={t("poll.options_hint")}>{options}</textarea>
+        {poll && poll.total > 0 && <span class="help">{t("poll.options_keep")}</span>}
+      </label>
+      <div class="row-form">
+        <label class="field"><span class="label">{t("poll.max")}</span>
+          <input class="input num" type="number" name="poll_max" min={1} max={20} value={v("poll_max", String(poll?.max_choices ?? 1))} />
+        </label>
+        <label class="field"><span class="label">{poll ? t("poll.days_edit") : t("poll.days")}</span>
+          <input class="input num" type="number" name="poll_days" min={0} max={3650} value={v("poll_days", "")} />
+        </label>
+      </div>
+      <label class="check"><input type="checkbox" name="poll_change" value="1" checked={v("poll_change", poll?.allow_change ? "1" : "") === "1"} /> {t("poll.allow_change")}</label>
+      {poll && <label class="check"><input type="checkbox" name="poll_remove" value="1" /> {t("poll.remove")}</label>}
+    </details>
   );
 }

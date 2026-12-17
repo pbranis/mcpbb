@@ -410,7 +410,9 @@ export function recountAll(db: Db): void {
   inTx(db, () => {
     db.exec(`
       UPDATE topics SET
-        first_post_id = (SELECT MIN(id) FROM posts p WHERE p.topic_id = topics.id AND p.status = 'visible'),
+        -- the first post that still exists; a topic waiting for approval starts with a pending post
+        first_post_id = COALESCE((SELECT MIN(id) FROM posts p WHERE p.topic_id = topics.id AND p.status IN ('visible', 'pending')),
+                                 (SELECT MIN(id) FROM posts p WHERE p.topic_id = topics.id)),
         last_post_id  = (SELECT MAX(id) FROM posts p WHERE p.topic_id = topics.id AND p.status = 'visible'),
         num_replies   = MAX(0, (SELECT COUNT(*) FROM posts p WHERE p.topic_id = topics.id AND p.status = 'visible') - 1);
       UPDATE topics SET

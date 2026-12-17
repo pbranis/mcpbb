@@ -6,6 +6,8 @@ import { formatDate, LANG_NAMES, relativeTime, SUPPORTED_LOCALES } from "../lib/
 
 import { renderMarkdown } from "../lib/markdown.js";
 import { isAdmin, isMod, type Ctx, type User } from "../forum/types.js";
+import { moderatedForumIds, readableForumSql } from "../forum/access.js";
+import { messagesEnabled, unreadMessages } from "../forum/messages.js";
 import { userPath } from "../forum/urls.js";
 import type { C } from "./env.js";
 import { Avatar, hueOf, Icon } from "./icons.js";
@@ -41,7 +43,13 @@ function themePart(ctx: Ctx, name: string, locale: string): string | null {
 
 const ASSET_VERSION = Date.now().toString(36);
 
-export function Layout(props: { ctx: Ctx; c: C; title: string; children: Child; noindex?: boolean; layout?: "app" | "plain" }) {
+/**
+ * `description` overrides the board description in <meta name="description">
+ * (topics use the start of their first post). `canonical` is the canonical path
+ * of an indexable page: the same content is served under ?lang=…, tracking
+ * parameters and old slugs, and search engines should keep one address.
+ */
+export function Layout(props: { ctx: Ctx; c: C; title: string; children: Child; noindex?: boolean; layout?: "app" | "plain"; description?: string; canonical?: string }) {
   const { ctx, c } = props;
   const t = c.var.t;
   const user = c.var.user;
@@ -55,15 +63,24 @@ export function Layout(props: { ctx: Ctx; c: C; title: string; children: Child; 
   const head = themeFile(ctx, "head.html");
   const header = themePart(ctx, "header", c.var.locale);
   const footer = themePart(ctx, "footer", c.var.locale);
-  const modCount = isMod(user)
-    ? (ctx.db.value<number>("SELECT COUNT(*) FROM posts WHERE status = 'pending' AND spam_reasons IS NULL") ?? 0) +
-      (ctx.db.value<number>("SELECT COUNT(*) FROM reports WHERE resolved_at IS NULL") ?? 0)
+  // board moderators count everything; moderators of single forums their forums
+  const modForums = user && !isMod(user) ? [...moderatedForumIds(ctx, user)] : [];
+  const moderates = isMod(user) || modForums.length > 0;
+  const inMine = modForums.length ? ` AND topic_id IN (SELECT id FROM topics WHERE forum_id IN (${modForums.join(",")}))` : "";
+  const modCount = moderates
+    ? (ctx.db.value<number>(`SELECT COUNT(*) FROM posts WHERE status = 'pending' AND spam_reasons IS NULL${inMine}`) ?? 0) +
+      (ctx.db.value<number>(`SELECT COUNT(*) FROM reports WHERE resolved_at IS NULL${inMine ? ` AND post_id IN (SELECT id FROM posts WHERE 1${inMine})` : ""}`) ?? 0)
     : 0;
+  const pms = user && messagesEnabled(ctx);
+  const unreadPms = pms ? unreadMessages(ctx, user) : 0;
   const url = new URL(c.req.url);
   const path = url.pathname;
   const here = path === "/login" || path === "/register" ? "/" : path + url.search;
   const app = props.layout !== "plain";
-  const forums = app ? ctx.db.all<{ id: number; name: string; slug: string }>("SELECT id, name, slug FROM forums ORDER BY position, id") : [];
+  // top-level forums the viewer may read (subforums are listed on their parent's page)
+  const forums = app ? ctx.db.all<{ id: number; name: string; slug: string }>(
+    `SELECT id, name, slug FROM forums f WHERE parent_id IS NULL AND ${readableForumSql(ctx, user, "f.id")} ORDER BY position, id`,
+  ) : [];
   const currentForum = (() => {
     const m = path.match(/^\/forum\/(\d+)/);
     if (m) return Number(m[1]);
@@ -78,7 +95,8 @@ export function Layout(props: { ctx: Ctx; c: C; title: string; children: Child; 
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <title>{pageTitle}</title>
-        <meta name="description" content={c.var.lx.board("board.description")} />
+        <meta name="description" content={props.description || c.var.lx.board("board.description")} />
+        {props.canonical && !(props.noindex || ctx.config.noindex) && <link rel="canonical" href={ctx.config.publicUrl + props.canonical} />}
         <meta name="color-scheme" content="light dark" />
         {(props.noindex || ctx.config.noindex) && <meta name="robots" content="noindex, nofollow" />}
         <link rel="icon" href="/favicon.ico" />
@@ -121,7 +139,13 @@ export function Layout(props: { ctx: Ctx; c: C; title: string; children: Child; 
                   ))}
                 </nav>
               </details>
-              {isMod(user) && (
+              {pms && (
+                <a class="icon-btn" href="/messages" title={t("nav.messages")} aria-label={t("nav.messages")}>
+                  <Icon name="mail" size={18} />
+                  {unreadPms > 0 && <span class="dot-count">{unreadPms}</span>}
+                </a>
+              )}
+              {moderates && (
                 <a class="icon-btn" href="/moderation" title={t("nav.moderation")} aria-label={t("nav.moderation")}>
                   <Icon name="inbox" size={18} />
                   {modCount > 0 && <span class="dot-count">{modCount}</span>}
@@ -129,7 +153,7 @@ export function Layout(props: { ctx: Ctx; c: C; title: string; children: Child; 
               )}
               {user ? (
                 <details class="user-menu">
-                  <summary aria-label={user.username}><Avatar name={user.username} size={30} /></summary>
+                  <summary aria-label={user.username}><Avatar name={user.username} size={30} file={user.avatar} /></summary>
                   <div class="menu" role="menu">
                     <div class="menu-head">
                       <strong>{user.username}</strong>
@@ -137,7 +161,8 @@ export function Layout(props: { ctx: Ctx; c: C; title: string; children: Child; 
                     </div>
                     <a href={userPath(user)} role="menuitem"><Icon name="user" />{t("nav.profile")}</a>
                     <a href="/settings" role="menuitem"><Icon name="settings" />{t("profile.settings")}</a>
-                    {isMod(user) && <a href="/moderation" role="menuitem"><Icon name="inbox" />{t("nav.moderation")}{modCount > 0 && <span class="menu-count">{modCount}</span>}</a>}
+                    {pms && <a href="/messages" role="menuitem"><Icon name="mail" />{t("nav.messages")}{unreadPms > 0 && <span class="menu-count">{unreadPms}</span>}</a>}
+                    {moderates && <a href="/moderation" role="menuitem"><Icon name="inbox" />{t("nav.moderation")}{modCount > 0 && <span class="menu-count">{modCount}</span>}</a>}
                     {isAdmin(user) && <a href="/admin" role="menuitem"><Icon name="shield" />{t("nav.admin")}</a>}
                     <form method="post" action="/logout">
                       <input type="hidden" name="_csrf" value={c.var.csrf} />
@@ -165,7 +190,8 @@ export function Layout(props: { ctx: Ctx; c: C; title: string; children: Child; 
                 <a href="/recent" class={on("/recent")}><Icon name="clock" />{t("nav.recent")}</a>
                 <a href="/unanswered" class={on("/unanswered")}><Icon name="message" />{t("nav.unanswered")}</a>
                 <a href="/search" class={on("/search")}><Icon name="search" />{t("nav.search")}</a>
-                {isMod(user) && <a href="/moderation" class={on("/moderation")}><Icon name="inbox" />{t("nav.moderation")}{modCount > 0 && <span class="side-count">{modCount}</span>}</a>}
+                {pms && <a href="/messages" class={on("/messages")}><Icon name="mail" />{t("nav.messages")}{unreadPms > 0 && <span class="side-count">{unreadPms}</span>}</a>}
+                {moderates && <a href="/moderation" class={on("/moderation")}><Icon name="inbox" />{t("nav.moderation")}{modCount > 0 && <span class="side-count">{modCount}</span>}</a>}
                 {isAdmin(user) && <a href="/admin" class={on("/admin")}><Icon name="shield" />{t("nav.admin")}</a>}
               </nav>
               {forums.length > 0 && (

@@ -26,6 +26,12 @@ export const SETTING_DEFAULTS = {
   "registration.blocked_domains": "",
   /** proof of work on the registration form, in bits (0 = off); 17 ≈ a fraction of a second in a browser */
   "registration.pow_bits": "17",
+  /** private messages between members */
+  "messages.enabled": "1",
+  /** signatures under posts of trusted members */
+  "signatures.enabled": "1",
+  /** members may upload a profile picture */
+  "avatars.enabled": "1",
 } as const;
 
 /** Board texts that may have a translation per interface language, stored as "<key>.<locale>". */

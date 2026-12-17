@@ -21,7 +21,7 @@ export interface Attachment {
   created_at: number;
 }
 
-const EXT: Record<string, string> = {
+export const EXT: Record<string, string> = {
   "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp",
   "application/pdf": "pdf", "application/zip": "zip", "application/x-7z-compressed": "7z", "text/plain": "txt",
 };
@@ -59,7 +59,7 @@ function trimPartialUtf8(b: Uint8Array): Uint8Array {
   return b.subarray(0, end);
 }
 
-function cleanFilename(name: string, ext: string): string {
+export function cleanFilename(name: string, ext: string): string {
   const base = name.split(/[\\/]/).pop()!.replace(/[\u0000-\u001f"<>|:*?]+/g, "").trim().slice(0, 120) || `file.${ext}`;
   return base.toLowerCase().endsWith(`.${ext}`) || (ext === "jpg" && /\.jpe?g$/i.test(base)) ? base : `${base}.${ext}`;
 }

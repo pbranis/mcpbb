@@ -12,7 +12,7 @@ export type AppEnv = {
     locale: string;
     /** board texts (forum names, title, …) in the request language */
     lx: Labels;
-    render: (title: string, body: Child, opts?: { status?: number; noindex?: boolean; layout?: "app" | "plain" }) => Response | Promise<Response>;
+    render: (title: string, body: Child, opts?: { status?: number; noindex?: boolean; layout?: "app" | "plain"; description?: string; canonical?: string }) => Response | Promise<Response>;
     ip: string;
   };
 };

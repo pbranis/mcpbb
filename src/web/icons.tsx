@@ -20,6 +20,8 @@ const P: Record<string, Child> = {
   flag: <><path d="M5 21V4" /><path d="M5 4h11l-2 4 2 4H5" /></>,
   link: <><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1" /><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" /></>,
   bell: <><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15L6 16Z" /><path d="M10 21h4" /></>,
+  mail: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3.5 6.5 8.5 6.5 8.5-6.5" /></>,
+  chart: <><path d="M4 20V10" /><path d="M10 20V4" /><path d="M16 20v-7" /><path d="M3 20h18" /></>,
   bellOff: <><path d="M6 16V11a6 6 0 0 1 9.3-5" /><path d="M18 11v5l1.5 2H9" /><path d="M10 21h4" /><path d="m3 3 18 18" /></>,
   paperclip: <path d="m20 11.5-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.7 17.2a1.7 1.7 0 0 1-2.4-2.4L15 7" />,
   menu: <path d="M4 7h16M4 12h16M4 17h16" />,
@@ -120,11 +122,14 @@ export function initials(name: string): string {
   return letters.toUpperCase();
 }
 
-export function Avatar({ name, size = 32, href }: { name: string; size?: number; href?: string | null }) {
-  const el = (
-    <span class="avatar" style={`--h:${hueOf(name)};--s:${size}px`} aria-hidden="true">
-      {initials(name)}
-    </span>
-  );
+/** A member's picture (`file`: their avatar under /avatars/), or their initials on a colour from the name. */
+export function Avatar({ name, size = 32, href, file }: { name: string; size?: number; href?: string | null; file?: string | null }) {
+  const el = file
+    ? <img class="avatar avatar-img" src={`/avatars/${file}`} alt="" width={size} height={size} loading="lazy" style={`--s:${size}px`} />
+    : (
+      <span class="avatar" style={`--h:${hueOf(name)};--s:${size}px`} aria-hidden="true">
+        {initials(name)}
+      </span>
+    );
   return href ? <a href={href} class="avatar-link" tabindex={-1}>{el}</a> : el;
 }

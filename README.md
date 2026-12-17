@@ -1,20 +1,25 @@
 # mcpBB
 
 A small, modern discussion forum with a built-in **MCP server**, made as a
-drop-in replacement for **PunBB** and **FluxBB**. One command imports an old
+drop-in replacement for **PunBB**, **FluxBB** and **phpBB**. One command imports an old
 board (users keep their passwords, old links keep working), and AI assistants
 such as Claude can read and moderate the forum over MCP with OAuth.
 
 - **One process, one file.** Node.js 22.13+ with the built-in SQLite
   (`node:sqlite`). There are no native modules to compile and no database
   server to run. A backup is a copy of one file.
-- **Import from PunBB 1.2–1.4 and FluxBB 1.4–1.5.** It reads a `mysqldump` file
-  or a live MySQL database. Forums, topics, posts, users, subscriptions, bans
-  and reports are carried over with their original IDs. Old passwords keep
-  working, and BBCode is converted to Markdown.
-- **Old URLs redirect.** `viewtopic.php?id=…`, `?pid=…`, `viewforum.php`,
-  `profile.php`, `extern.php` feeds and PunBB's SEF URLs all send a 301 to the
-  new pages.
+- **Import from PunBB 1.2–1.4, FluxBB 1.4–1.5 and phpBB 3.0–3.3.** It reads a
+  dump (`mysqldump` or `pg_dump`), an SQLite database file, or a live MySQL or
+  PostgreSQL database. Forums with their subforums and private forums, topics,
+  posts, users, groups, moderators, polls, private messages, signatures,
+  avatars, attachments, subscriptions, bans and reports are carried over, with
+  their original IDs. Old passwords keep working (including every hash format
+  of phpBB), and BBCode is converted to Markdown.
+- **Old URLs redirect.** PunBB/FluxBB `viewtopic.php?id=…`, `?pid=…`,
+  `viewforum.php`, `profile.php`, `extern.php` feeds and PunBB's SEF URLs, and
+  phpBB `viewtopic.php?t=…&start=…`, `?p=…`, `viewforum.php?f=…`,
+  `memberlist.php?mode=viewprofile`, `posting.php` and feeds all send a 301 to
+  the new pages.
 - **Spam cleanup built in.** After an import, the spam audit scores every user
   and post with explainable reasons. A moderator reviews the candidates and
   nothing is deleted without confirmation. New spam is kept out by:
@@ -30,16 +35,21 @@ such as Claude can read and moderate the forum over MCP with OAuth.
   - a honeypot and a server-side timing check on forms,
   - rate limits,
   - `rel="nofollow ugc"` on links,
-  - no signatures or profile links, which are the usual spam targets.
+  - no profile links, and signatures only for members who are trusted (a
+    moderator approved one of their posts); signatures can be turned off.
 - **MCP server with full OAuth 2.1.** Connect Claude (or any MCP client) to
   `https://your-forum/mcp`. Per-user rights decide what a client may do:
   `forum.read`, `forum.write` and `forum.moderate`. Every action is written to
   an audit log.
 - **Everything you expect from a forum:**
-  - categories, forums, topics and replies, with quotes;
+  - categories, forums and subforums, topics and replies, with quotes;
+  - private forums for signed-in members or for groups of members, and
+    moderators of single forums;
+  - polls, private messages between members, signatures and profile pictures;
   - Markdown with a live preview;
   - attachments (images, PDF, ZIP, 7z, text);
-  - "mark as solution", pinned and closed topics, a staff badge;
+  - "mark as solution", pinned and closed topics, announcements shown in
+    every forum, a staff badge;
   - email subscriptions to topics and forums with one-click unsubscribe;
   - full-text search;
   - Atom feeds and a sitemap;
@@ -75,12 +85,14 @@ docker run -p 3000:3000 -v mcpbb-data:/data -e MCPBB_PUBLIC_URL=http://localhost
 For development, `npm run dev` runs from the TypeScript sources and reloads on
 change. `npm test` runs the test suite.
 
-## Moving from PunBB or FluxBB
+## Moving from PunBB, FluxBB or phpBB
 
 1. Dump the old database, or let mcpBB read it directly:
 
    ```bash
    mysqldump --default-character-set=utf8mb4 --single-transaction olddb | gzip > old.sql.gz
+   # a board on PostgreSQL: a plain-SQL dump (not -Fc)
+   pg_dump -Fp olddb | gzip > old.sql.gz
    ```
 
 2. Import into an empty mcpBB data directory. The table prefix is detected
@@ -89,7 +101,14 @@ change. `npm test` runs the test suite.
    ```bash
    mcpbb import old.sql.gz --skip-inactive-days 365
    # or: mcpbb import mysql://user:password@localhost/olddb
+   # or: mcpbb import postgres://user:password@localhost/olddb
+   # or a board that ran on SQLite: mcpbb import /var/www/phpbb/store/board.sqlite
+   # with avatars (and phpBB attachments): give the old board's directory
+   mcpbb import old.sql.gz --board-dir /var/www/phpbb
    ```
+
+   The importer recognizes the software from the tables. Run it on a copy of
+   the database of a board that has been taken offline, or on a dump.
 
    `--skip-inactive-days N` leaves out accounts that never posted, have no
    subscriptions and registered more than N days ago. Old boards are full of
@@ -106,9 +125,46 @@ change. `npm test` runs the test suite.
    the new pages, and members log in with their old username and password.
    Each password is re-hashed with scrypt on its first use.
 
-Admins and moderators keep their roles. The import also reports whatever it
-left out: shadow topics of moved threads, private forums, reports whose text
-is itself an advert, and similar.
+Admins and moderators keep their roles. A forum that guests could not read
+becomes a private forum: open to all signed-in members when the old board let
+every member read it, otherwise to the groups that could (the import brings
+those groups and their members). Moderators of single forums moderate those
+forums. The import also reports whatever it left out: shadow topics of moved
+threads, redirect and link forums, reports whose text is itself an advert, and
+similar.
+
+PunBB and FluxBB specifics: the moderators a forum lists become its
+moderators, signatures come along, avatars are copied with `--board-dir`, and
+private messages of PunBB's `pun_pm` extension are imported.
+
+phpBB specifics:
+
+- Categories stay categories and subforums stay subforums. Link forums are
+  left out.
+- Read permissions (`f_read`, with roles and NEVER) decide who reads a forum:
+  guests → public; registered members → members only; otherwise the groups
+  whose permissions allow reading. Members who could read through their own
+  permission get a group of their own per forum. A forum where its readers may
+  neither post nor reply, or that is locked, becomes a read-only forum.
+- Founders and the Administrators group become admins, Global Moderators
+  become moderators, and the moderators of single forums moderate those forums.
+- Unapproved posts wait in the moderation queue, and soft-deleted posts are
+  imported as deleted so moderators can restore them. Global announcements
+  (including those of phpBB 3.0, which belong to no forum) are shown at the
+  top of every forum.
+- Polls with their votes, private messages with their conversations,
+  signatures and uploaded or gallery avatars come along. Remote and Gravatar
+  avatars, profile fields, drafts and warnings do not.
+- Posts in both of phpBB's storage formats are converted: the XML of 3.2+ and
+  the `bbcode_uid` text of 3.0/3.1.
+- Passwords keep working whatever phpBB stored: bcrypt (3.1+), argon2 (3.3),
+  phpass `$H$` (3.0), phpBB2 md5, the bcrypt-wrapped hashes phpBB's cron makes
+  of old ones, and `$CP$` hashes its converters brought from other boards.
+- Attachments are copied with `--board-dir` (from the board's `files/`
+  directory, or give `--attachments <dir>`), and only in the file types mcpBB
+  accepts for uploads (`MCPBB_UPLOAD_TYPES`).
+- If the board lived under a path such as `/forum/`, have the web server send
+  `/forum/…` to `/…` before mcpBB, so that the old `.php` links match.
 
 ## Configuration
 
@@ -182,14 +238,15 @@ In Claude, add a custom connector with that URL and approve it on the consent
 page.
 
 An administrator grants MCP rights per member (*Admin → Users*). A client can
-never do more than the member it acts for, and taking rights away applies
-immediately. For scripts and bots, members can create personal API tokens in
+never do more than the member it acts for: it sees only the forums the member
+may read, a moderator of single forums moderates only those, and taking rights
+away applies immediately. Private messages are not available over MCP. For scripts and bots, members can create personal API tokens in
 *Settings*. These are sent as `Authorization: Bearer mcpbb_pat_…`.
 
 | Right | Tools |
 |---|---|
 | `forum.read` | `whoami`, `forum_overview`, `whats_new`, `list_topics`, `get_topic`, `get_post`, `search`, `get_user` |
-| `forum.write` | `create_topic`, `reply`, `edit_post`, `mark_solved` |
+| `forum.write` | `create_topic` (optionally with a poll), `reply`, `edit_post`, `mark_solved`, `vote` |
 | `forum.moderate` | `moderation_queue`, `list_reports`, `approve_post`, `reject_post`, `delete_post`, `restore_post`, `update_topic`, `ban_user`, `resolve_report` |
 
 `whats_new` returns a cursor, so an agent can poll for new questions and pick
@@ -200,7 +257,8 @@ on the page.
 
 ```
 mcpbb serve
-mcpbb import <dump.sql[.gz] | mysql://…> [--prefix punbb_] [--skip-inactive-days N] [--exclude decisions.json] [--replace]
+mcpbb import <dump.sql[.gz] | board.sqlite | mysql://… | postgres://…> [--prefix punbb_] [--skip-inactive-days N] [--exclude decisions.json] [--replace]
+             [--board-dir <old board's directory>] [--attachments <phpBB files/ dir>]
 mcpbb spam-audit | spam-export <file> | spam-apply
 mcpbb create-admin <name> <email> <password>
 mcpbb user <name> [--role admin|moderator|member] [--staff on|off] [--mcp "forum.read forum.write"] [--password …] [--sso microsoft:<login>]

@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { approvePost, getPost, listReports, moderationQueue, rejectPost, resolveReport, restorePost } from "../../forum/content.js";
 import { ForumError, isMod, type Ctx } from "../../forum/types.js";
+import { moderatesAnything } from "../../forum/access.js";
 import { postPath, topicPath } from "../../forum/urls.js";
 import type { AppEnv } from "../env.js";
 import { Empty, Html, PageHead } from "../components.js";
@@ -11,11 +12,11 @@ export function moderationRoutes(ctx: Ctx) {
   const app = new Hono<AppEnv>();
 
   app.use("/moderation/*", async (c, next) => {
-    if (!isMod(c.var.user)) throw new ForumError(c.var.user ? "forbidden" : "unauthorized", c.var.user ? "forbidden" : "login_required");
+    if (!moderatesAnything(ctx, c.var.user)) throw new ForumError(c.var.user ? "forbidden" : "unauthorized", c.var.user ? "forbidden" : "login_required");
     await next();
   });
   app.use("/moderation", async (c, next) => {
-    if (!isMod(c.var.user)) throw new ForumError(c.var.user ? "forbidden" : "unauthorized", c.var.user ? "forbidden" : "login_required");
+    if (!moderatesAnything(ctx, c.var.user)) throw new ForumError(c.var.user ? "forbidden" : "unauthorized", c.var.user ? "forbidden" : "login_required");
     await next();
   });
 
@@ -62,9 +63,9 @@ export function moderationRoutes(ctx: Ctx) {
           <section class="section">
             <div class="section-head">
               <h2 class="section-title">{t("mod.caught")} <span class="count-pill">{caught.length}</span></h2>
-              <form method="post" action="/moderation/caught/purge" class="js-confirm" data-confirm={t("mod.caught_purge_confirm", { n: caught.length })}>
+              {isMod(c.var.user) && <form method="post" action="/moderation/caught/purge" class="js-confirm" data-confirm={t("mod.caught_purge_confirm", { n: caught.length })}>
                 <Hidden c={c} /><button class="btn btn-secondary btn-sm danger-text"><Icon name="trash" />{t("mod.caught_purge")}</button>
-              </form>
+              </form>}
             </div>
             <p class="muted small">{t("mod.caught_sub")}</p>
             <div class="mod-list">

@@ -7,9 +7,10 @@ import {
   approvePost, banUserAndPurge, createReply, createTopic, deletePost, editPost, getForum, getPost, getTopic,
   listCategories, listPosts, listReports, listTopics, locatePost, markSolved, moderationQueue, recentTopics,
   rejectPost, resolveReport, restorePost, search, stats, updateTopic, userPosts, whatsNew,
-  type PostRow, type TopicRow,
+  type ForumListRow, type PostRow, type TopicRow,
 } from "../forum/content.js";
 import { attachmentsFor } from "../forum/attachments.js";
+import { getPoll, vote, type Poll } from "../forum/polls.js";
 import { getUser, getUserByName, type McpScope } from "../forum/users.js";
 import { forumPath, postPath, topicPath, userPath } from "../forum/urls.js";
 import { ForumError, isMod, type Ctx, type Post, type Topic } from "../forum/types.js";
@@ -106,6 +107,7 @@ function topicOut(ctx: Ctx, t: Topic | TopicRow): Json {
     views: t.num_views,
     closed: !!t.closed,
     pinned: !!t.sticky,
+    ...(t.sticky === 2 ? { announcement: true } : {}),
     solved_post_id: t.solved_post_id,
     ...(t.status !== "visible" ? { status: t.status } : {}),
     url: abs(ctx, topicPath(t)),
@@ -142,6 +144,29 @@ function attachmentsOut(ctx: Ctx, postIds: number[]): Map<number, Json[]> {
   return out;
 }
 
+function pollOut(poll: Poll): Json {
+  return {
+    question: poll.question,
+    max_choices: poll.max_choices,
+    ends_at: iso(poll.ends_at),
+    closed: poll.closed,
+    can_change_vote: !!poll.allow_change,
+    total_votes: poll.total,
+    options: poll.options.map((o) => ({ id: o.id, text: o.text, votes: o.votes, ...(poll.mine.includes(o.id) ? { my_vote: true } : {}) })),
+  };
+}
+
+function forumOut(ctx: Ctx, f: ForumListRow): Json {
+  return {
+    id: f.id, name: f.name, description: f.description, moderators_only: !!f.locked,
+    ...(f.access !== "public" ? { access: f.access } : {}),
+    topics: f.num_topics, posts: f.num_posts, last_post_at: iso(f.last_post_at),
+    last_topic: f.last_topic_id ? { id: f.last_topic_id, subject: f.last_topic_subject, url: abs(ctx, topicPath({ id: f.last_topic_id, slug: f.last_topic_slug ?? "" })) } : null,
+    url: abs(ctx, forumPath(f)),
+    ...(f.children.length ? { subforums: f.children.map((k) => forumOut(ctx, k)) } : {}),
+  };
+}
+
 const perPage = (ctx: Ctx) => Math.max(1, ctx.settings.int("posts.per_page"));
 const topicsPerPage = (ctx: Ctx) => Math.max(1, ctx.settings.int("topics.per_page"));
 
@@ -171,24 +196,19 @@ export const TOOLS: ToolDef[] = [
   {
     name: "forum_overview",
     title: "Forum overview",
-    description: "Lists all categories and forums (boards) with their ids, descriptions, topic/post counts and latest topic, plus board-wide statistics. Use it to learn the structure and the forum_id values other tools take.",
+    description: "Lists all categories and forums (boards) you can read with their ids, descriptions, subforums, topic/post counts and latest topic, plus board-wide statistics. Use it to learn the structure and the forum_id values other tools take.",
     scope: "forum.read",
     input: obj({}),
     annotations: READ,
-    run: (ctx) => {
-      const s = stats(ctx);
+    run: (ctx, p) => {
+      const s = stats(ctx, p.user);
       return {
         board: { title: ctx.settings.get("board.title"), description: ctx.settings.get("board.description"), url: ctx.config.publicUrl },
         stats: { topics: s.topics, posts: s.posts, members: s.members, newest_member: s.newest?.username ?? null },
-        categories: listCategories(ctx).map((c) => ({
+        categories: listCategories(ctx, p.user).map((c) => ({
           id: c.id,
           name: c.name,
-          forums: c.forums.map((f) => ({
-            id: f.id, name: f.name, description: f.description, moderators_only: !!f.locked,
-            topics: f.num_topics, posts: f.num_posts, last_post_at: iso(f.last_post_at),
-            last_topic: f.last_topic_id ? { id: f.last_topic_id, subject: f.last_topic_subject, url: abs(ctx, topicPath({ id: f.last_topic_id, slug: f.last_topic_slug ?? "" })) } : null,
-            url: abs(ctx, forumPath(f)),
-          })),
+          forums: c.forums.map((f) => forumOut(ctx, f)),
         })),
       };
     },
@@ -250,10 +270,10 @@ export const TOOLS: ToolDef[] = [
       let total: number;
       let topics: TopicRow[];
       if (forumId && !bool(a, "unanswered")) {
-        getForum(ctx, forumId);
+        getForum(ctx, p.user, forumId);
         ({ total, topics } = listTopics(ctx, p.user, forumId, page, size));
       } else if (forumId) {
-        getForum(ctx, forumId);
+        getForum(ctx, p.user, forumId);
         const all = recentTopics(ctx, p.user, { unanswered: true, limit: 1000 }).topics.filter((t) => t.forum_id === forumId);
         total = all.length;
         topics = all.slice((page - 1) * size, page * size);
@@ -286,11 +306,12 @@ export const TOOLS: ToolDef[] = [
       } else {
         topic = getTopic(ctx, p.user, reqInt(a, "topic_id"));
       }
-      const forum = getForum(ctx, topic.forum_id);
+      const forum = getForum(ctx, p.user, topic.forum_id);
       const { total, posts } = listPosts(ctx, p.user, topic.id, page, size);
       const att = attachmentsOut(ctx, posts.map((x) => x.id));
+      const poll = getPoll(ctx, topic.id, p.user);
       return {
-        topic: { ...topicOut(ctx, topic), forum: forum.name },
+        topic: { ...topicOut(ctx, topic), forum: forum.name, ...(poll ? { poll: pollOut(poll) } : {}) },
         page,
         pages: Math.max(1, Math.ceil(total / size)),
         posts: posts.map((x) => ({
@@ -384,16 +405,37 @@ export const TOOLS: ToolDef[] = [
   {
     name: "create_topic",
     title: "Start a topic",
-    description: "Starts a new topic in a forum under your name. Body is Markdown. Search first to avoid duplicates. The post is public immediately unless your account is subject to moderation (then `status` is 'pending'). Subscribers get an email.",
+    description: "Starts a new topic in a forum under your name. Body is Markdown. Search first to avoid duplicates. The post is public immediately unless your account is subject to moderation (then `status` is 'pending'). Subscribers get an email. Optionally attach a poll.",
     scope: "forum.write",
     input: obj({
       forum_id: ID("forum to post in (see forum_overview)"),
       subject: { type: "string", minLength: 3, maxLength: 120 },
       body: { type: "string", minLength: 1, description: "Markdown" },
+      poll: {
+        type: "object",
+        description: "optional poll shown above the topic",
+        properties: {
+          question: { type: "string", minLength: 1, maxLength: 255 },
+          options: { type: "array", items: { type: "string", minLength: 1, maxLength: 200 }, minItems: 2, maxItems: 20 },
+          max_choices: { type: "integer", minimum: 1, description: "how many options one member may pick (default 1)" },
+          days: { type: "integer", minimum: 1, maximum: 3650, description: "close the poll after this many days (default: never)" },
+        },
+        required: ["question", "options"],
+        additionalProperties: false,
+      },
     }, ["forum_id", "subject", "body"]),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     run: (ctx, p, a) => {
-      const r = createTopic(ctx, p.user, "mcp", { forumId: reqInt(a, "forum_id"), subject: str(a, "subject", { required: true, max: 200 })!, body: str(a, "body", { required: true })! });
+      const pl = a.poll;
+      if (pl !== undefined && (typeof pl !== "object" || pl === null || !Array.isArray(pl.options))) throw new ArgError("poll must be an object with question and options");
+      const days = pl ? int(pl, "days", { min: 1, max: 3650 }) : undefined;
+      const poll = pl ? {
+        question: str(pl, "question", { required: true, max: 255 })!,
+        options: (pl.options as unknown[]).map((o) => { if (typeof o !== "string") throw new ArgError("poll options must be strings"); return o; }),
+        maxChoices: int(pl, "max_choices", { min: 1, max: 20 }),
+        endsAt: days ? Math.floor(Date.now() / 1000) + days * 86400 : null,
+      } : null;
+      const r = createTopic(ctx, p.user, "mcp", { forumId: reqInt(a, "forum_id"), subject: str(a, "subject", { required: true, max: 200 })!, body: str(a, "body", { required: true })!, poll });
       return { topic: topicOut(ctx, r.topic), post: postOut(ctx, r.post, false), status: r.post.status };
     },
   },
@@ -408,6 +450,19 @@ export const TOOLS: ToolDef[] = [
       const post = createReply(ctx, p.user, "mcp", { topicId: reqInt(a, "topic_id"), body: str(a, "body", { required: true })! });
       const topic = getTopic(ctx, p.user, post.topic_id);
       return { post: postOut(ctx, post, false), topic: topicOut(ctx, topic), status: post.status };
+    },
+  },
+  {
+    name: "vote",
+    title: "Vote in a poll",
+    description: "Votes in the poll of a topic (see `poll` in get_topic). Pass the ids of the chosen options, at most max_choices of them. You can change a vote only when the poll allows it.",
+    scope: "forum.write",
+    input: obj({ topic_id: ID("topic with the poll"), option_ids: { type: "array", items: { type: "integer", minimum: 1 }, minItems: 1, maxItems: 20 } }, ["topic_id", "option_ids"]),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    run: (ctx, p, a) => {
+      if (!Array.isArray(a.option_ids)) throw new ArgError("option_ids must be an array of integers");
+      const topic = getTopic(ctx, p.user, reqInt(a, "topic_id"));
+      return { poll: pollOut(vote(ctx, p.user, topic, a.option_ids.map(Number).filter(Number.isInteger))) };
     },
   },
   {
@@ -517,19 +572,22 @@ export const TOOLS: ToolDef[] = [
   {
     name: "update_topic",
     title: "Update topic",
-    description: "Closes/reopens, pins/unpins, renames or moves a topic to another forum. Only the given fields change.",
+    description: "Closes/reopens, pins/unpins, renames or moves a topic to another forum. `announcement` pins it at the top of every forum (moderators of the whole board only). Only the given fields change.",
     scope: "forum.moderate",
     input: obj({
       topic_id: ID("topic"),
       closed: { type: "boolean" },
       pinned: { type: "boolean" },
+      announcement: { type: "boolean" },
       forum_id: ID("move to this forum"),
       subject: { type: "string", minLength: 3, maxLength: 120 },
     }, ["topic_id"]),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     run: (ctx, p, a) => ({
       topic: topicOut(ctx, updateTopic(ctx, p.user, "mcp", reqInt(a, "topic_id"), {
-        closed: bool(a, "closed"), sticky: bool(a, "pinned"), forumId: int(a, "forum_id", { min: 1 }), subject: str(a, "subject", { max: 200 }),
+        closed: bool(a, "closed"),
+        sticky: bool(a, "announcement") ? 2 : bool(a, "announcement") === false && bool(a, "pinned") === undefined ? 0 : bool(a, "pinned") === undefined ? undefined : bool(a, "pinned") ? 1 : 0,
+        forumId: int(a, "forum_id", { min: 1 }), subject: str(a, "subject", { max: 200 }),
       })),
     }),
   },

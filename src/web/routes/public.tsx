@@ -1,9 +1,13 @@
 import { Hono } from "hono";
 import { raw } from "hono/html";
 import {
-  canDelete, canEdit, canMarkSolved, canReply, canStartTopic, countView, getForum, getTopic, isForumSubscribed, isSubscribed,
-  listCategories, listForums, listPosts, listTopics, locatePost, markRead, recentTopics, search, stats, topPosters, userPosts, type TopicRow,
+  canDelete, canEdit, canMarkSolved, canReply, canStartTopic, countView, forumTrail, getForum, getTopic, isForumSubscribed, isSubscribed,
+  listCategories, listForums, listPosts, listTopics, locatePost, markRead, recentTopics, search, stats, topPosters, userPosts,
+  type ForumListRow, type TopicRow,
 } from "../../forum/content.js";
+import { canModerate, forumModerators, moderatedForumIds } from "../../forum/access.js";
+import { canVote, getPoll, type Poll } from "../../forum/polls.js";
+import { messagesEnabled } from "../../forum/messages.js";
 import { attachmentsFor } from "../../forum/attachments.js";
 import { checkUnsubscribeSig } from "../../forum/notify.js";
 import { getUser } from "../../forum/users.js";
@@ -19,14 +23,21 @@ import { Avatar, hueOf, Icon } from "../icons.js";
 
 export function publicRoutes(ctx: Ctx) {
   const app = new Hono<AppEnv>();
+  /** Meta description of a topic: the start of its first post (search result snippet). */
+  const topicDescription = (topic: { first_post_id: number | null }, first?: { id: number; body: string }) => {
+    const body = first && first.id === topic.first_post_id
+      ? first.body
+      : ctx.db.value<string>("SELECT body FROM posts WHERE id = ? AND status = 'visible'", topic.first_post_id ?? 0);
+    return body ? excerpt(body, 160) : undefined;
+  };
   const perTopics = () => ctx.settings.int("topics.per_page");
   const perPosts = () => ctx.settings.int("posts.per_page");
 
   // ------------------------------------------------------------------ index
   app.get("/", (c) => {
     const t = c.var.t;
-    const cats = listCategories(ctx);
-    const s = stats(ctx);
+    const cats = listCategories(ctx, c.var.user);
+    const s = stats(ctx, c.var.user);
     const recent = recentTopics(ctx, c.var.user, { limit: 12 }).topics;
     const helpful = topPosters(ctx, 365, 6);
     const unanswered = recentTopics(ctx, c.var.user, { limit: 1, unanswered: true }).total;
@@ -47,22 +58,7 @@ export function publicRoutes(ctx: Ctx) {
           {cats.map((cat) => (
             <section class="block">
               <h2 class="block-title">{(cat.id !== null && cat.name && c.var.lx.categoryName({ id: cat.id, name: cat.name })) || t("nav.index")}</h2>
-              <ul class="cat-list">
-                {cat.forums.map((f) => (
-                  <li class="cat-row">
-                    <span class="cat-square lg" style={`--h:${hueOf(f.name)}`} aria-hidden="true"></span>
-                    <div class="cat-main">
-                      <a href={forumPath(f)} class="cat-name stretched">{c.var.lx.forumName(f)}</a>
-                      {f.description && <p class="cat-desc">{c.var.lx.forumDescription(f)}</p>}
-                      {f.last_post_id && f.last_topic_id && (
-                        <p class="cat-latest"><span class="muted">{t("index.latest")}</span> {f.last_topic_subject} <span class="muted">· <Time c={c} ts={f.last_post_at} /></span></p>
-                      )}
-                    </div>
-                    <div class="cat-count"><strong>{compactNumber(c.var.locale, f.num_topics)}</strong><span>{t("unit.topics", { n: f.num_topics })}</span></div>
-                    <Icon name="chevronRight" class="cat-arrow" />
-                  </li>
-                ))}
-              </ul>
+              <ForumRows c={c} forums={cat.forums} />
             </section>
           ))}
 
@@ -93,7 +89,7 @@ export function publicRoutes(ctx: Ctx) {
               <ol class="people">
                 {helpful.map((h) => (
                   <li>
-                    <Avatar name={h.username} size={26} />
+                    <Avatar name={h.username} size={26} file={h.avatar} />
                     <a href={userPath({ id: h.user_id })} class="truncate">{h.username}</a>
                     {h.is_staff ? <span class="staff-dot" title={t("topic.staff")}><Icon name="shield" size={12} /></span> : null}
                     <span class="people-n">{h.n}</span>
@@ -112,23 +108,32 @@ export function publicRoutes(ctx: Ctx) {
           )}
         </aside>
       </div>
-    ));
+    ), { canonical: "/" });
   });
 
   // ------------------------------------------------------------------ forum
   app.get("/forum/:id/:slug?", (c) => {
     const t = c.var.t;
-    const forum = getForum(ctx, Number(c.req.param("id")));
+    const user = c.var.user;
+    const forum = getForum(ctx, user, Number(c.req.param("id")));
     if (c.req.param("slug") !== forum.slug) return c.redirect(forumPath(forum) + new URL(c.req.url).search, 301);
     const page = clampInt(c.req.query("page"), 1, 100000, 1);
-    const { total, topics } = listTopics(ctx, c.var.user, forum.id, page, perTopics());
+    const { total, topics } = listTopics(ctx, user, forum.id, page, perTopics());
     const pages = Math.max(1, Math.ceil(total / perTopics()));
-    const user = c.var.user;
     const newTopicHref = user ? `/forum/${forum.id}/new` : `/login?next=${encodeURIComponent(`/forum/${forum.id}/new`)}`;
+    const children = page === 1 ? findChildren(listCategories(ctx, user), forum.id) : [];
+    const trail = forumTrail(ctx, forum).slice(0, -1);
+    const mods = forumModerators(ctx, forum.id);
     return c.var.render(c.var.lx.forumName(forum) + (page > 1 ? ` (${page})` : ""), (
       <>
         <PageHead
-          eyebrow={<span class="eyebrow-cat"><span class="cat-square" style={`--h:${hueOf(forum.name)}`}></span>{t("nav.index")}</span>}
+          eyebrow={
+            <span class="eyebrow-cat">
+              <span class="cat-square" style={`--h:${hueOf(forum.name)}`}></span>
+              {trail.length ? trail.map((f, i) => <>{i > 0 && " › "}<a href={forumPath(f)}>{c.var.lx.forumName(f)}</a></>) : t("nav.index")}
+              {forum.access !== "public" && <span class="chip access-chip" title={t(`forum.access.${forum.access}`)}><Icon name="lock" size={12} />{t("forum.private")}</span>}
+            </span>
+          }
           title={c.var.lx.forumName(forum)}
           sub={c.var.lx.forumDescription(forum) || undefined}
           actions={
@@ -141,16 +146,25 @@ export function publicRoutes(ctx: Ctx) {
                     : <button class="btn btn-secondary" name="on" value="1" title={t("forum.subscribe")}><Icon name="bell" /><span class="hide-sm">{t("forum.subscribe_short")}</span></button>}
                 </form>
               )}
-              {(!user || canStartTopic(forum, user)) && <a class="btn btn-primary" href={newTopicHref}><Icon name="plus" />{t("forum.new_topic")}</a>}
+              {(!user || canStartTopic(ctx, forum, user)) && <a class="btn btn-primary" href={newTopicHref}><Icon name="plus" />{t("forum.new_topic")}</a>}
             </>
           }
         />
         {forum.locked ? <Callout kind="info">{t("forum.locked_note")}</Callout> : null}
+        {children.length > 0 && (
+          <section class="block forum-children">
+            <h2 class="block-title">{t("forum.subforums")}</h2>
+            <ForumRows c={c} forums={children} />
+          </section>
+        )}
         {topics.length ? <TopicList c={c} topics={topics} /> : <Empty>{t("forum.no_topics")}</Empty>}
         <Pager c={c} page={page} pages={pages} href={(p) => `${forumPath(forum)}${p > 1 ? `?page=${p}` : ""}`} />
-        <p class="page-foot"><a href={`/forum/${forum.id}/feed.xml`}><Icon name="rss" />{t("footer.feed")}</a></p>
+        <p class="page-foot">
+          {forum.access === "public" && <a href={`/forum/${forum.id}/feed.xml`}><Icon name="rss" />{t("footer.feed")}</a>}
+          {mods.length > 0 && <span class="muted"> {t("forum.moderators", { names: "" })}{mods.map((m, i) => <>{i > 0 && ", "}<a href={userPath(m)}>{m.username}</a></>)}</span>}
+        </p>
       </>
-    ));
+    ), { description: c.var.lx.forumDescription(forum) || undefined, canonical: forumPath(forum) + (page > 1 ? `?page=${page}` : ""), noindex: forum.access !== "public" });
   });
 
   // ------------------------------------------------------------------ topic
@@ -160,10 +174,10 @@ export function publicRoutes(ctx: Ctx) {
     const topic = getTopic(ctx, user, Number(c.req.param("id")));
     const page = clampInt(c.req.query("page"), 1, 100000, 1);
     if (c.req.param("slug") !== topic.slug) return c.redirect(topicPath(topic, page), 301);
-    const forum = getForum(ctx, topic.forum_id);
+    const forum = getForum(ctx, user, topic.forum_id);
     const { total, posts } = listPosts(ctx, user, topic.id, page, perPosts());
     const pages = Math.max(1, Math.ceil(total / perPosts()));
-    if (page > pages) return c.redirect(topicPath(topic, pages));
+    if (page > pages) return c.redirect(topicPath(topic, pages), 301);
     const files = attachmentsFor(ctx, posts.map((p) => p.id));
     if (page === 1) countView(ctx, topic.id);
     if (user && posts.length) markRead(ctx, user.id, topic.id, posts[posts.length - 1].id);
@@ -174,22 +188,26 @@ export function publicRoutes(ctx: Ctx) {
       "SELECT author_name, MAX(user_id) AS user_id, COUNT(*) AS n FROM posts WHERE topic_id = ? AND status = 'visible' GROUP BY author_name ORDER BY n DESC, MIN(id) LIMIT 10",
       topic.id,
     );
-    const mod = isMod(user);
-    const forums = mod ? listForums(ctx) : [];
+    const mod = canModerate(ctx, user, forum.id);
+    const boardMod = isMod(user);
+    const movable = mod ? moderatedForumIds(ctx, user) : new Set<number>();
+    const forums = mod ? listForums(ctx, user).filter((f) => boardMod || movable.has(f.id)) : [];
     const subscribed = user ? isSubscribed(ctx, user.id, topic.id) : false;
-    const replyable = canReply(topic, forum, user);
+    const replyable = canReply(ctx, topic, forum, user);
+    const poll = getPoll(ctx, topic.id, user);
+    const signatures = ctx.settings.bool("signatures.enabled");
     return c.var.render(topic.subject + (page > 1 ? ` (${page})` : ""), (
       <article class="thread">
         <header class="thread-head">
           <a href={forumPath(forum)} class="eyebrow-cat"><span class="cat-square" style={`--h:${hueOf(forum.name)}`}></span>{c.var.lx.forumName(forum)}</a>
           <h1>{topic.subject}</h1>
           <div class="thread-meta">
-            <Avatar name={topic.author_name} size={22} />
+            <Avatar name={topic.author_name} size={22} file={posts.find((p) => p.id === topic.first_post_id)?.author_avatar} />
             <span><strong>{topic.author_name}</strong></span>
             <span class="dot">·</span>
             <Time c={c} ts={topic.created_at} />
             {topic.solved_post_id ? <span class="badge badge-ok"><Icon name="checkCircle" size={13} />{t("forum.solved")}</span> : null}
-            {topic.sticky ? <span class="badge"><Icon name="pin" size={13} />{t("forum.sticky")}</span> : null}
+            {topic.sticky ? <span class="badge"><Icon name="pin" size={13} />{t(topic.sticky === 2 ? "forum.announcement" : "forum.sticky")}</span> : null}
             {topic.closed ? <span class="badge"><Icon name="lock" size={13} />{t("forum.closed")}</span> : null}
           </div>
           <div class="thread-bar">
@@ -229,6 +247,7 @@ export function publicRoutes(ctx: Ctx) {
             <Icon name="arrowRight" size={16} />
           </a>
         )}
+        {poll && page === 1 && <PollBox c={c} topicId={topic.id} poll={poll} />}
         <Pager c={c} page={page} pages={pages} href={(p) => topicPath(topic, p)} />
 
         <div class="posts">
@@ -238,7 +257,7 @@ export function publicRoutes(ctx: Ctx) {
             return (
               <section class={`post${p.status === "pending" ? " is-pending" : ""}${isSolution ? " is-solution" : ""}`} id={`p${p.id}`}>
                 <header class="post-head">
-                  <Avatar name={p.author_name} size={32} href={p.user_id ? userPath({ id: p.user_id }) : null} />
+                  <Avatar name={p.author_name} size={32} href={p.user_id ? userPath({ id: p.user_id }) : null} file={p.author_avatar} />
                   <div class="post-who">
                     <div class="post-name">
                       <UserLink id={p.user_id} name={p.author_name} />
@@ -257,11 +276,12 @@ export function publicRoutes(ctx: Ctx) {
                 <div class="prose"><Html html={p.html} /></div>
                 <AttachmentList c={c} list={files.get(p.id)} />
                 {p.edited_at && p.edited_by && <p class="edited">{t("topic.edited", { name: p.edited_by, date: "" })}<Time c={c} ts={p.edited_at} /></p>}
+                {signatures && p.author_signature && p.author_trusted && p.author_status === "active" ? <div class="signature prose"><Html html={p.author_signature} /></div> : null}
                 <footer class="post-actions">
                   {replyable && p.status === "visible" && (
                     <a href={`/topic/${topic.id}/reply?quote=${p.id}`} class="act js-quote" data-post={p.id} data-author={p.author_name}><Icon name="quote" />{t("topic.quote")}</a>
                   )}
-                  {canMarkSolved(topic, user) && p.id !== topic.first_post_id && p.status === "visible" && (
+                  {canMarkSolved(ctx, topic, user) && p.id !== topic.first_post_id && p.status === "visible" && (
                     <form method="post" action={`/topic/${topic.id}/solved`}>
                       <Hidden c={c} />
                       {isSolution
@@ -270,7 +290,7 @@ export function publicRoutes(ctx: Ctx) {
                     </form>
                   )}
                   {canEdit(ctx, p, topic, user) && <a href={`/post/${p.id}/edit`} class="act"><Icon name="edit" />{t("topic.edit")}</a>}
-                  {canDelete(p, topic, user) && (
+                  {canDelete(ctx, p, topic, user) && (
                     <form method="post" action={`/post/${p.id}/delete`} class="js-confirm" data-confirm={p.id === topic.first_post_id ? t("topic.delete_topic_confirm") : t("topic.delete_confirm")}>
                       <Hidden c={c} /><button class="act act-danger"><Icon name="trash" />{t("topic.delete")}</button>
                     </form>
@@ -317,9 +337,10 @@ export function publicRoutes(ctx: Ctx) {
             <form method="post" action={`/topic/${topic.id}/moderate`} class="mod-panel-body">
               <Hidden c={c} />
               <button class="btn btn-secondary btn-sm" name="closed" value={topic.closed ? "0" : "1"}><Icon name="lock" />{topic.closed ? t("topic.open") : t("topic.close")}</button>
-              <button class="btn btn-secondary btn-sm" name="sticky" value={topic.sticky ? "0" : "1"}><Icon name="pin" />{topic.sticky ? t("topic.unstick") : t("topic.stick")}</button>
+              {(topic.sticky !== 2 || boardMod) && <button class="btn btn-secondary btn-sm" name="sticky" value={topic.sticky ? "0" : "1"}><Icon name="pin" />{topic.sticky ? t("topic.unstick") : t("topic.stick")}</button>}
+              {boardMod && topic.sticky !== 2 && <button class="btn btn-secondary btn-sm" name="sticky" value="2"><Icon name="pin" />{t("topic.announce")}</button>}
               <select class="input-sm" name="forum_id" aria-label={t("topic.move")}>
-                {forums.map((f) => <option value={String(f.id)} selected={f.id === topic.forum_id}>{c.var.lx.forumName(f)}</option>)}
+                {forums.map((f) => <option value={String(f.id)} selected={f.id === topic.forum_id}>{"\u00a0\u00a0".repeat(f.depth) + c.var.lx.forumName(f)}</option>)}
               </select>
               <button class="btn btn-secondary btn-sm" name="move" value="1">{t("topic.move_button")}</button>
               {topic.status === "deleted" && topic.first_post_id && (
@@ -329,7 +350,7 @@ export function publicRoutes(ctx: Ctx) {
           </details>
         )}
       </article>
-    ));
+    ), { description: topicDescription(topic, page === 1 ? posts[0] : undefined), canonical: topicPath(topic, page) });
   });
 
   app.get("/post/:id", (c) => {
@@ -368,7 +389,7 @@ export function publicRoutes(ctx: Ctx) {
     const page = clampInt(c.req.query("page"), 1, 1000, 1);
     const per = 20;
     const result = q ? search(ctx, c.var.user, q, { forumId, author, topicsOnly, limit: per, offset: (page - 1) * per }) : null;
-    const forums = listForums(ctx);
+    const forums = listForums(ctx, c.var.user);
     const forumName = new Map(forums.map((f) => [f.id, c.var.lx.forumName(f)]));
     const qs = (p: number) => `/search?${new URLSearchParams({ q, ...(forumId ? { forum: String(forumId) } : {}), ...(author ? { author } : {}), ...(topicsOnly ? { topics: "1" } : {}), ...(p > 1 ? { page: String(p) } : {}) })}`;
     return c.var.render(q ? `${t("search.title")}: ${q}` : t("search.title"), (
@@ -383,7 +404,7 @@ export function publicRoutes(ctx: Ctx) {
           <div class="search-filters">
             <select class="input input-sm" name="forum" aria-label={t("search.all_forums")}>
               <option value="">{t("search.all_forums")}</option>
-              {forums.map((f) => <option value={String(f.id)} selected={f.id === forumId}>{c.var.lx.forumName(f)}</option>)}
+              {forums.map((f) => <option value={String(f.id)} selected={f.id === forumId}>{"\u00a0\u00a0".repeat(f.depth) + c.var.lx.forumName(f)}</option>)}
             </select>
             <input class="input input-sm" type="text" name="author" value={author ?? ""} placeholder={t("search.author")} />
             <label class="check-inline"><input type="checkbox" name="topics" value="1" checked={topicsOnly} /> {t("search.topics_only")}</label>
@@ -425,7 +446,7 @@ export function publicRoutes(ctx: Ctx) {
     return c.var.render(u.username, (
       <>
         <section class="profile-head">
-          <Avatar name={u.username} size={72} />
+          <Avatar name={u.username} size={72} file={u.avatar} />
           <div class="profile-text">
             <h1>{u.username} <Badges c={c} role={u.role} staff={u.is_staff} /></h1>
             <p class="muted">
@@ -440,9 +461,13 @@ export function publicRoutes(ctx: Ctx) {
           </div>
           <div class="profile-actions">
             {own && <a class="btn btn-secondary" href="/settings"><Icon name="settings" />{t("profile.settings")}</a>}
+            {!own && c.var.user && u.status === "active" && messagesEnabled(ctx) && <a class="btn btn-secondary" href={`/messages/new?to=${encodeURIComponent(u.username)}`}><Icon name="mail" />{t("messages.send")}</a>}
             {isMod(c.var.user) && !own && <a class="btn btn-secondary" href={`/admin/users/${u.id}`}><Icon name="shield" />{t("topic.moderate")}</a>}
           </div>
         </section>
+        {ctx.settings.bool("signatures.enabled") && u.signature_html && u.trusted && u.status === "active" ? (
+          <section class="section"><div class="signature prose"><Html html={u.signature_html} /></div></section>
+        ) : null}
         <section class="section">
           <h2 class="section-title">{t("profile.recent_posts")}</h2>
           {posts.length === 0 && <Empty>{t("profile.no_posts")}</Empty>}
@@ -483,6 +508,98 @@ export function publicRoutes(ctx: Ctx) {
   return app;
 }
 
+/** The readable subforums of a forum, from the tree listCategories built. */
+function findChildren(cats: { forums: ForumListRow[] }[], id: number): ForumListRow[] {
+  const walk = (list: ForumListRow[]): ForumListRow[] | null => {
+    for (const f of list) {
+      if (f.id === id) return f.children;
+      const r = walk(f.children);
+      if (r) return r;
+    }
+    return null;
+  };
+  for (const cat of cats) {
+    const r = walk(cat.forums);
+    if (r) return r;
+  }
+  return [];
+}
+
+/** Forum rows of the index and of a forum's subforum list. */
+function ForumRows({ c, forums }: { c: C; forums: ForumListRow[] }) {
+  const t = c.var.t;
+  return (
+    <ul class="cat-list">
+      {forums.map((f) => (
+        <li class="cat-row">
+          <span class="cat-square lg" style={`--h:${hueOf(f.name)}`} aria-hidden="true"></span>
+          <div class="cat-main">
+            <a href={forumPath(f)} class="cat-name stretched">{c.var.lx.forumName(f)}</a>
+            {f.access !== "public" && <span class="chip access-chip" title={t(`forum.access.${f.access}`)}><Icon name="lock" size={12} /></span>}
+            {f.description && <p class="cat-desc">{c.var.lx.forumDescription(f)}</p>}
+            {f.children.length > 0 && (
+              <p class="subforums"><span class="muted">{t("forum.subforums")}:</span> {f.children.map((k, i) => <>{i > 0 && ", "}<a href={forumPath(k)}>{c.var.lx.forumName(k)}</a></>)}</p>
+            )}
+            {f.last_post_id && f.last_topic_id && (
+              <p class="cat-latest"><span class="muted">{t("index.latest")}</span> {f.last_topic_subject} <span class="muted">· <Time c={c} ts={f.last_post_at} /></span></p>
+            )}
+          </div>
+          <div class="cat-count"><strong>{compactNumber(c.var.locale, f.num_topics)}</strong><span>{t("unit.topics", { n: f.num_topics })}</span></div>
+          <Icon name="chevronRight" class="cat-arrow" />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** A topic's poll: the voting form, or the results once voted, closed or for guests. */
+export function PollBox({ c, topicId, poll }: { c: C; topicId: number; poll: Poll }) {
+  const t = c.var.t;
+  const user = c.var.user;
+  const voting = canVote(poll, user) && (poll.mine.length === 0 || c.req.query("vote") === "1");
+  const pct = (n: number) => (poll.total ? Math.round((n / poll.total) * 100) : 0);
+  return (
+    <section class="poll" id="poll">
+      <h2 class="poll-q">{poll.question}</h2>
+      <p class="poll-meta">
+        {poll.max_choices > 1 ? t("poll.pick_up_to", { n: poll.max_choices }) : t("poll.pick_one")}
+        {" · "}{t("poll.votes", { n: poll.total })}
+        {poll.ends_at ? <> · {poll.closed ? t("poll.ended") : t("poll.ends")} <Time c={c} ts={poll.ends_at} /></> : null}
+        {poll.closed && !poll.ends_at ? <> · {t("poll.closed")}</> : null}
+      </p>
+      {voting ? (
+        <form method="post" action={`/topic/${topicId}/vote`}>
+          <Hidden c={c} />
+          <ul class="poll-options">
+            {poll.options.map((o) => (
+              <li class="poll-option">
+                <label>
+                  <input type={poll.max_choices > 1 ? "checkbox" : "radio"} name="option" value={String(o.id)} checked={poll.mine.includes(o.id)} />
+                  <span>{o.text}</span>
+                </label>
+              </li>
+            ))}
+          </ul>
+          <div class="actions"><button class="btn btn-primary btn-sm">{t("poll.vote")}</button></div>
+        </form>
+      ) : (
+        <>
+          <ul class="poll-options">
+            {poll.options.map((o) => (
+              <li class={`poll-option${poll.mine.includes(o.id) ? " mine" : ""}`}>
+                <div class="poll-row"><span>{poll.mine.includes(o.id) ? "✓ " : ""}{o.text}</span><span class="n">{o.votes} · {pct(o.votes)} %</span></div>
+                <div class="poll-bar"><span style={`width:${pct(o.votes)}%`}></span></div>
+              </li>
+            ))}
+          </ul>
+          {canVote(poll, user) && <div class="actions"><a class="btn btn-ghost btn-sm" href={`?vote=1#poll`}>{t("poll.change")}</a></div>}
+          {!user && !poll.closed && <p class="poll-meta">{t("poll.login")}</p>}
+        </>
+      )}
+    </section>
+  );
+}
+
 export function TopicList({ c, topics, showForum }: { c: C; topics: TopicRow[]; showForum?: boolean; header?: boolean }) {
   const t = c.var.t;
   return (
@@ -492,6 +609,7 @@ export function TopicList({ c, topics, showForum }: { c: C; topics: TopicRow[]; 
           <div class="topic-main">
             <div class="topic-title-row">
               {tp.sticky ? <Icon name="pin" size={14} class="topic-pin" /> : null}
+              {tp.sticky === 2 ? <span class="badge">{t("forum.announcement")}</span> : null}
               <a class="topic-title" href={topicPath(tp)}>{tp.subject}</a>
               {tp.solved_post_id ? <span class="badge badge-ok" title={t("forum.solved")}><Icon name="check" size={12} />{t("forum.solved")}</span> : null}
               {tp.closed ? <span class="badge" title={t("forum.closed")}><Icon name="lock" size={12} /></span> : null}

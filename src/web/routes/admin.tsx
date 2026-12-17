@@ -1,7 +1,12 @@
 import { Hono } from "hono";
 import { now } from "../../db/index.js";
 import { listAudit } from "../../forum/audit.js";
-import { banUserAndPurge, listCategories, listForums, saveCategory, saveForum } from "../../forum/content.js";
+import { banUserAndPurge, deleteForum, listForums, saveCategory, saveForum } from "../../forum/content.js";
+import {
+  deleteGroup, forumGroupIds, forumModerators, getGroup, groupMembers, listGroups, saveGroup, setGroupMember, userGroups,
+} from "../../forum/access.js";
+import { getUserByName } from "../../forum/users.js";
+import type { ForumAccess } from "../../forum/types.js";
 import { ForumError, isAdmin, isMod, type Ctx, type Role, type User } from "../../forum/types.js";
 import { adminUpdateUser, getUser, listUsers, MCP_SCOPES } from "../../forum/users.js";
 import { postPath, userPath } from "../../forum/urls.js";
@@ -23,7 +28,7 @@ function AdminShell({ c, on, children, title }: { c: C; on: string; children: Ch
   const t = c.var.t;
   const admin = isAdmin(c.var.user);
   const items: [string, string, string][] = admin
-    ? [["/admin", "admin.settings", "settings"], ["/admin/forums", "admin.forums", "grid"], ["/admin/users", "admin.users", "users"], ["/admin/spam", "admin.spam", "shield"], ["/admin/audit", "admin.audit", "clock"]]
+    ? [["/admin", "admin.settings", "settings"], ["/admin/forums", "admin.forums", "grid"], ["/admin/users", "admin.users", "users"], ["/admin/groups", "admin.groups", "users"], ["/admin/spam", "admin.spam", "shield"], ["/admin/audit", "admin.audit", "clock"]]
     : [["/admin/users", "admin.users", "users"]];
   return (
     <div class="admin">
@@ -96,6 +101,9 @@ export function adminRoutes(ctx: Ctx) {
               <label class="check"><input type="checkbox" name="moderation.premoderate_posts" value="1" checked={s["moderation.premoderate_posts"] !== "0"} /> {t("admin.premoderate")}</label>
               <label class="field"><span class="label">{t("admin.notify_emails")}</span><input class="input" name="moderation.notify" value={s["moderation.notify"]} /></label>
               <label class="field"><span class="label">{t("admin.edit_window")}</span><input class="input num" name="posts.edit_window_minutes" type="number" min={0} value={s["posts.edit_window_minutes"]} /></label>
+              <label class="check"><input type="checkbox" name="messages.enabled" value="1" checked={s["messages.enabled"] === "1"} /> {t("admin.messages_enabled")}</label>
+              <label class="check"><input type="checkbox" name="signatures.enabled" value="1" checked={s["signatures.enabled"] === "1"} /> {t("admin.signatures_enabled")}</label>
+              <label class="check"><input type="checkbox" name="avatars.enabled" value="1" checked={s["avatars.enabled"] === "1"} /> {t("admin.avatars_enabled")}</label>
             </div>
           </SettingsSection>
           <SettingsSection title={t("admin.section_spam")} desc={t("admin.section_spam_desc")}>
@@ -121,6 +129,7 @@ export function adminRoutes(ctx: Ctx) {
     if (SUPPORTED_LOCALES.includes(loc)) ctx.settings.set("board.locale", loc);
     ctx.settings.set("registration.open", str(body["registration.open"]) === "1" ? "1" : "0");
     ctx.settings.set("moderation.premoderate_posts", str(body["moderation.premoderate_posts"]) === "1" ? "1" : "0");
+    for (const k of ["messages.enabled", "signatures.enabled", "avatars.enabled"] as const) ctx.settings.set(k, str(body[k]) === "1" ? "1" : "0");
     ctx.settings.set("posts.edit_window_minutes", String(clampInt(str(body["posts.edit_window_minutes"]), 0, 1e6, 0)));
     ctx.settings.set("spam.hold_score", String(clampInt(str(body["spam.hold_score"]), 0, 100, 50)));
     const powOn = str(body["registration.pow"]) === "1";
@@ -142,7 +151,8 @@ export function adminRoutes(ctx: Ctx) {
   app.get("/admin/forums", (c) => {
     const t = c.var.t;
     const cats = ctx.db.all<{ id: number; name: string; position: number; i18n: string }>("SELECT * FROM categories ORDER BY position, id");
-    const forums = listForums(ctx);
+    const forums = listForums(ctx, c.var.user);
+    const groups = listGroups(ctx);
     const others = otherLocales();
     const forumTexts = new Map(ctx.db.all<{ id: number; i18n: string }>("SELECT id, i18n FROM forums").map((r) => [r.id, parseTexts(r.i18n)]));
     const TrBox = ({ texts, description }: { texts: Texts; description: boolean }) => others.length === 0 ? null : (
@@ -163,6 +173,33 @@ export function adminRoutes(ctx: Ctx) {
         {cats.map((k) => <option value={String(k.id)} selected={k.id === sel}>{k.name}</option>)}
       </select>
     );
+    const ParentSelect = ({ f }: { f: (typeof forums)[number] | null }) => (
+      <select name="parent_id" title={t("admin.parent_forum")}>
+        <option value="">{t("admin.no_parent")}</option>
+        {forums.filter((x) => !f || x.id !== f.id).map((x) => <option value={String(x.id)} selected={x.id === f?.parent_id}>{"\u00a0\u00a0".repeat(x.depth) + x.name}</option>)}
+      </select>
+    );
+    const Access = ({ f }: { f: (typeof forums)[number] | null }) => {
+      const sel = new Set(f ? forumGroupIds(ctx, f.id) : []);
+      const mods = f ? forumModerators(ctx, f.id).map((m) => m.username).join(", ") : "";
+      return (
+        <details class="tr-box">
+          <summary>{t("admin.access")} · {t(`forum.access.${f?.access ?? "public"}`)}{mods ? ` · ${t("forum.moderators", { names: mods })}` : ""}</summary>
+          <div class="access">
+            {(["public", "members", "groups"] as ForumAccess[]).map((a) => (
+              <label class="check-inline"><input type="radio" name="access" value={a} checked={(f?.access ?? "public") === a} /> {t(`forum.access.${a}`)}</label>
+            ))}
+          </div>
+          {groups.length > 0 ? (
+            <div class="access">
+              <span class="small muted">{t("admin.groups")}:</span>
+              {groups.map((g) => <label class="check-inline"><input type="checkbox" name="group" value={String(g.id)} checked={sel.has(g.id)} /> {g.name}</label>)}
+            </div>
+          ) : <p class="small muted">{t("admin.no_groups")} <a href="/admin/groups">{t("admin.groups")}</a></p>}
+          <label class="field"><span class="small muted">{t("admin.forum_moderators")}</span><input name="moderators" value={mods} placeholder={t("admin.forum_moderators_hint")} /></label>
+        </details>
+      );
+    };
     return c.var.render(t("admin.forums"), (
       <AdminShell c={c} on="/admin/forums">
         <section class="card">
@@ -187,12 +224,15 @@ export function adminRoutes(ctx: Ctx) {
             <form method="post" action="/admin/forums" class="forum-edit">
               <Hidden c={c} />
               {f && <input type="hidden" name="id" value={String(f.id)} />}
-              <input name="name" value={f?.name ?? ""} placeholder={t("admin.new_forum")} required />
+              <input name="name" value={f?.name ?? ""} placeholder={t("admin.new_forum")} required style={f?.depth ? `margin-left:${f.depth * 18}px` : undefined} />
               <CatSelect sel={f?.category_id ?? cats[0]?.id ?? null} />
+              <ParentSelect f={f} />
               <input name="position" type="number" value={String(f?.position ?? 0)} class="num" title={t("admin.position")} />
               <input name="description" value={f?.description ?? ""} placeholder={t("admin.description")} class="grow" />
               <label class="small"><input type="checkbox" name="locked" value="1" checked={!!f?.locked} /> {t("admin.locked")}</label>
               <button class={`btn btn-sm ${f ? "btn-secondary" : "btn-primary"}`}>{f ? t("admin.save") : t("admin.new_forum")}</button>
+              {f && f.num_topics === 0 && <button class="btn btn-ghost btn-sm danger-text" formaction={`/admin/forums/${f.id}/delete`}>{t("admin.delete")}</button>}
+              <Access f={f} />
               {f && <TrBox texts={forumTexts.get(f.id) ?? {}} description />}
             </form>
           ))}
@@ -208,12 +248,136 @@ export function adminRoutes(ctx: Ctx) {
   });
 
   app.post("/admin/forums", async (c) => {
-    const b = await c.req.parseBody();
-    saveForum(ctx, c.var.user!, {
-      id: Number(str(b.id)) || undefined, categoryId: Number(str(b.category_id)) || null, name: str(b.name),
-      description: str(b.description), position: Number(str(b.position)) || 0, locked: str(b.locked) === "1", i18n: textsFromForm(b, "forums"),
-    });
+    const b = await c.req.parseBody({ all: true });
+    const list = (v: unknown) => (Array.isArray(v) ? v : v ? [v] : []).map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0);
+    const modNames = str(b.moderators).split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean);
+    const moderatorIds: number[] = [];
+    for (const n of modNames) {
+      const u = getUserByName(ctx, n);
+      if (!u) return c.redirect(`/admin/forums?error=user_not_found`);
+      moderatorIds.push(u.id);
+    }
+    try {
+      saveForum(ctx, c.var.user!, {
+        id: Number(str(b.id)) || undefined, categoryId: Number(str(b.category_id)) || null, parentId: Number(str(b.parent_id)) || null, name: str(b.name),
+        description: str(b.description), position: Number(str(b.position)) || 0, locked: str(b.locked) === "1", i18n: textsFromForm(b, "forums"),
+        access: (str(b.access) || "public") as ForumAccess, groupIds: list(b.group), moderatorIds,
+      });
+    } catch (e) {
+      if (e instanceof ForumError) return c.redirect(`/admin/forums?error=${e.message}`);
+      throw e;
+    }
     return c.redirect("/admin/forums?notice=profile.saved");
+  });
+
+  app.post("/admin/forums/:id/delete", (c) => {
+    try {
+      deleteForum(ctx, c.var.user!, Number(c.req.param("id")));
+    } catch (e) {
+      if (e instanceof ForumError) return c.redirect(`/admin/forums?error=${e.message}`);
+      throw e;
+    }
+    return c.redirect("/admin/forums?notice=profile.saved");
+  });
+
+  // ------------------------------------------------------------------ groups
+  app.get("/admin/groups", (c) => {
+    const t = c.var.t;
+    const groups = listGroups(ctx);
+    return c.var.render(t("admin.groups"), (
+      <AdminShell c={c} on="/admin/groups">
+        <p class="muted">{t("admin.groups_sub")}</p>
+        <section class="card">
+          <ul class="group-list">
+            {groups.map((g) => (
+              <li>
+                <a href={`/admin/groups/${g.id}`}><strong>{g.name}</strong></a>
+                <span class="muted small">{g.description}</span>
+                <span class="chip">{t("admin.group_members_n", { n: g.members })}</span>
+              </li>
+            ))}
+          </ul>
+          <form method="post" action="/admin/groups" class="row-form">
+            <Hidden c={c} />
+            <input name="name" placeholder={t("admin.new_group")} required maxlength={60} />
+            <input name="description" placeholder={t("admin.description")} class="grow" />
+            <button class="btn btn-primary btn-sm">{t("admin.new_group")}</button>
+          </form>
+        </section>
+      </AdminShell>
+    ), { noindex: true, layout: "plain" });
+  });
+
+  app.post("/admin/groups", async (c) => {
+    const b = await c.req.parseBody();
+    try {
+      const id = saveGroup(ctx, c.var.user!, { id: Number(str(b.id)) || undefined, name: str(b.name), description: str(b.description) });
+      return c.redirect(`/admin/groups/${id}?notice=profile.saved`);
+    } catch (e) {
+      if (e instanceof ForumError) return c.redirect(`/admin/groups?error=${e.message}`);
+      throw e;
+    }
+  });
+
+  app.get("/admin/groups/:id", (c) => {
+    const t = c.var.t;
+    const g = getGroup(ctx, Number(c.req.param("id")));
+    const members = groupMembers(ctx, g.id);
+    const forums = ctx.db.all<{ id: number; name: string }>("SELECT f.id, f.name FROM forums f JOIN forum_groups fg ON fg.forum_id = f.id WHERE fg.group_id = ? ORDER BY f.name", g.id);
+    return c.var.render(g.name, (
+      <AdminShell c={c} on="/admin/groups" title={<h1 class="admin-h1">{g.name}</h1>}>
+        <form method="post" action="/admin/groups" class="card row-form">
+          <Hidden c={c} /><input type="hidden" name="id" value={String(g.id)} />
+          <input name="name" value={g.name} required maxlength={60} />
+          <input name="description" value={g.description} placeholder={t("admin.description")} class="grow" />
+          <button class="btn btn-secondary btn-sm">{t("admin.save")}</button>
+        </form>
+        <section class="card">
+          <h2 class="card-title">{t("admin.group_forums")}</h2>
+          {forums.length ? <p>{forums.map((f, i) => <>{i > 0 && ", "}{f.name}</>)}</p> : <p class="muted">{t("admin.group_no_forums")}</p>}
+        </section>
+        <section class="card">
+          <h2 class="card-title">{t("admin.group_members_n", { n: members.length })}</h2>
+          <form method="post" action={`/admin/groups/${g.id}/members`} class="row-form">
+            <Hidden c={c} />
+            <input name="add" placeholder={t("admin.group_add_hint")} class="grow" />
+            <button class="btn btn-primary btn-sm">{t("admin.group_add")}</button>
+          </form>
+          <ul class="group-list">
+            {members.map((m) => (
+              <li>
+                <a href={`/admin/users/${m.id}`}>{m.username}</a>
+                {m.status !== "active" && <span class="chip">{t(`admin.status.${m.status}`)}</span>}
+                <form method="post" action={`/admin/groups/${g.id}/members`}>
+                  <Hidden c={c} /><input type="hidden" name="remove" value={String(m.id)} />
+                  <button class="btn btn-ghost btn-sm">{t("editor.remove")}</button>
+                </form>
+              </li>
+            ))}
+          </ul>
+        </section>
+        <form method="post" action={`/admin/groups/${g.id}/delete`} class="card js-confirm" data-confirm={t("admin.group_delete_confirm")}>
+          <Hidden c={c} /><button class="btn btn-danger">{t("admin.group_delete")}</button>
+        </form>
+      </AdminShell>
+    ), { noindex: true, layout: "plain" });
+  });
+
+  app.post("/admin/groups/:id/members", async (c) => {
+    const g = getGroup(ctx, Number(c.req.param("id")));
+    const b = await c.req.parseBody();
+    if (str(b.remove)) setGroupMember(ctx, c.var.user!, g.id, Number(str(b.remove)), false);
+    for (const n of str(b.add).split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean)) {
+      const u = getUserByName(ctx, n);
+      if (!u) return c.redirect(`/admin/groups/${g.id}?error=user_not_found`);
+      setGroupMember(ctx, c.var.user!, g.id, u.id, true);
+    }
+    return c.redirect(`/admin/groups/${g.id}?notice=profile.saved`);
+  });
+
+  app.post("/admin/groups/:id/delete", (c) => {
+    deleteGroup(ctx, c.var.user!, Number(c.req.param("id")));
+    return c.redirect("/admin/groups?notice=profile.saved");
   });
 
   // ------------------------------------------------------------------ users
@@ -263,6 +427,9 @@ export function adminRoutes(ctx: Ctx) {
     if (!u) throw new ForumError("not_found", "user_not_found");
     const admin = isAdmin(c.var.user);
     const scopes = new Set(u.mcp_scopes.split(" "));
+    const memberOf = new Set(userGroups(ctx, u.id).map((g) => g.id));
+    const allGroups = admin ? listGroups(ctx) : [];
+    const modOf = ctx.db.all<{ id: number; name: string }>("SELECT f.id, f.name FROM forums f JOIN forum_moderators m ON m.forum_id = f.id WHERE m.user_id = ? ORDER BY f.name", u.id);
     const audit = ctx.db.all<any>("SELECT * FROM audit_log WHERE user_id = ? ORDER BY id DESC LIMIT 30", u.id);
     return c.var.render(u.username, (
       <AdminShell c={c} on="/admin/users" title={<div class="admin-user-head"><Avatar name={u.username} size={48} /><div><h1 class="admin-h1"><a href={userPath(u)}>{u.username}</a></h1></div></div>}>
@@ -286,6 +453,14 @@ export function adminRoutes(ctx: Ctx) {
               {MCP_SCOPES.map((s) => <label class="check"><input type="checkbox" name="mcp_scope" value={s} checked={scopes.has(s)} /> {s} <span class="muted small">— {t(`oauth.scope.${s}`)}</span></label>)}
             </fieldset>
           )}
+          {admin && allGroups.length > 0 && (
+            <fieldset class="field">
+              <legend>{t("admin.groups")}</legend>
+              <input type="hidden" name="groups_shown" value="1" />
+              {allGroups.map((g) => <label class="check"><input type="checkbox" name="group" value={String(g.id)} checked={memberOf.has(g.id)} /> {g.name}</label>)}
+            </fieldset>
+          )}
+          {modOf.length > 0 && <p class="small muted">{t("forum.moderators", { names: "" })}{modOf.map((f) => f.name).join(", ")}</p>}
           <label class="field"><span>{t("admin.note")}</span><textarea name="admin_note" rows={2}>{u.admin_note ?? ""}</textarea></label>
           <div class="actions"><button class="btn btn-primary">{t("admin.save")}</button></div>
         </form>
@@ -318,6 +493,10 @@ export function adminRoutes(ctx: Ctx) {
         trusted: str(b.trusted) === "1",
         admin_note: str(b.admin_note) || null,
       });
+      if (admin && str(b.groups_shown) === "1") {
+        const want = new Set((Array.isArray(b.group) ? b.group : b.group ? [b.group] : []).map(Number));
+        for (const g of listGroups(ctx)) setGroupMember(ctx, c.var.user!, g.id, id, want.has(g.id));
+      }
     } catch (e) {
       if (e instanceof ForumError) return c.redirect(`/admin/users/${id}?error=${e.message}`);
       throw e;

@@ -26,6 +26,9 @@ export interface User {
   last_post_at: number | null;
   admin_note: string | null;
   imported_from: string | null;
+  signature: string | null;
+  signature_html: string | null;
+  avatar: string | null;
 }
 
 export interface Forum {
@@ -40,7 +43,12 @@ export interface Forum {
   num_posts: number;
   last_post_id: number | null;
   last_post_at: number | null;
+  parent_id: number | null;
+  access: ForumAccess;
 }
+
+/** public: everyone; members: signed-in members; groups: members of the forum's groups */
+export type ForumAccess = "public" | "members" | "groups";
 
 export interface Topic {
   id: number;
@@ -57,6 +65,7 @@ export interface Topic {
   num_replies: number;
   num_views: number;
   closed: number;
+  /** 0 normal, 1 pinned in its forum, 2 announcement pinned in every forum */
   sticky: number;
   solved_post_id: number | null;
   status: "visible" | "pending" | "deleted";

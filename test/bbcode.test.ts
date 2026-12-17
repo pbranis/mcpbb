@@ -71,8 +71,13 @@ describe("bbcodeToMarkdown", () => {
     expect(bbcodeToMarkdown("[h]Title[/h]text")).toBe("#### Title\n\ntext");
   });
 
+  it("converts phpBB's extra tags", () => {
+    expect(bbcodeToMarkdown("[size=150]big[/size] [attachment=0]plot.png[/attachment]")).toBe("big plot.png");
+    expect(bbcodeToMarkdown("[list=disc][*]a[/*][*]b[/*][/list] [list=a][*]x[/list]")).toBe("- a\n- b\n\n1. x");
+  });
+
   it("leaves unknown and unbalanced tags as literal text", () => {
-    expect(html("[size=5]big[/size] [b]open [/i] end")).toBe("<p>[size=5]big[/size] [b]open [/i] end</p>");
+    expect(html("[blink]big[/blink] [b]open [/i] end")).toBe("<p>[blink]big[/blink] [b]open [/i] end</p>");
     expect(html("[*] stray")).toBe("<p>[*] stray</p>");
     expect(html("[code]never closed")).toBe("<p>[code]never closed</p>");
   });

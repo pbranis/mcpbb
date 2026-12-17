@@ -10,7 +10,9 @@ import { slugify } from "../lib/util.js";
 import { audit } from "./audit.js";
 import { attachToPost } from "./attachments.js";
 import { notifyModerators, notifyNewPost } from "./notify.js";
-import { ForumError, isMod, type Ctx, type Forum, type Post, type Topic, type User, type Via } from "./types.js";
+import { canModerate, moderatedForumIds, readableForumIds, readableForumSql } from "./access.js";
+import { savePoll, type PollInput } from "./polls.js";
+import { ForumError, isAdmin, isMod, type Ctx, type Forum, type ForumAccess, type Post, type Topic, type User, type Via } from "./types.js";
 
 export const LIMITS = { subjectMin: 3, subjectMax: 120, bodyMax: 60_000 };
 
@@ -18,60 +20,139 @@ export const LIMITS = { subjectMin: 3, subjectMax: 120, bodyMax: 60_000 };
 // Reading
 // ---------------------------------------------------------------------------
 
+export type ForumListRow = Forum & {
+  last_topic_id: number | null; last_topic_subject: string | null; last_topic_slug: string | null; last_poster: string | null;
+  /** readable subforums, one level down */
+  children: ForumListRow[];
+};
+
 export interface CategoryWithForums {
   id: number | null;
   name: string;
-  forums: (Forum & { last_topic_id: number | null; last_topic_subject: string | null; last_topic_slug: string | null; last_poster: string | null })[];
+  forums: ForumListRow[];
 }
 
-export function listCategories(ctx: Ctx): CategoryWithForums[] {
+/** Forums the viewer may read: each category with its top-level forums, and their subforums in `children`. */
+export function listCategories(ctx: Ctx, viewer: User | null): CategoryWithForums[] {
   const cats = ctx.db.all<{ id: number; name: string }>("SELECT id, name FROM categories ORDER BY position, id");
-  const forums = ctx.db.all<CategoryWithForums["forums"][number]>(
+  const readable = readableForumIds(ctx, viewer);
+  const forums = ctx.db.all<ForumListRow>(
     `SELECT f.*, t.id AS last_topic_id, t.subject AS last_topic_subject, t.slug AS last_topic_slug, p.author_name AS last_poster
        FROM forums f
        LEFT JOIN posts p ON p.id = f.last_post_id
        LEFT JOIN topics t ON t.id = p.topic_id
       ORDER BY f.position, f.id`,
-  );
-  const out: CategoryWithForums[] = cats.map((c) => ({ id: c.id, name: c.name, forums: forums.filter((f) => f.category_id === c.id) }));
-  const orphans = forums.filter((f) => !cats.some((c) => c.id === f.category_id));
+  ).filter((f) => readable === null || readable.has(f.id));
+  const byId = new Map(forums.map((f) => [f.id, f]));
+  for (const f of forums) f.children = [];
+  const top: ForumListRow[] = [];
+  for (const f of forums) {
+    const parent = f.parent_id ? byId.get(f.parent_id) : undefined;
+    if (parent) parent.children.push(f);
+    else top.push(f);
+  }
+  const out: CategoryWithForums[] = cats.map((c) => ({ id: c.id, name: c.name, forums: top.filter((f) => f.category_id === c.id) }));
+  const orphans = top.filter((f) => !cats.some((c) => c.id === f.category_id));
   if (orphans.length) out.push({ id: null, name: "", forums: orphans });
   return out.filter((c) => c.forums.length > 0);
 }
 
-export function getForum(ctx: Ctx, id: number): Forum {
+/** A forum by id, without any access check (internal use). */
+export function forumById(ctx: Ctx, id: number): Forum {
   const f = ctx.db.get<Forum>("SELECT * FROM forums WHERE id = ?", id);
   if (!f) throw new ForumError("not_found", "forum_not_found");
   return f;
 }
 
-export function listForums(ctx: Ctx): Forum[] {
-  return ctx.db.all<Forum>("SELECT * FROM forums ORDER BY position, id");
+/** A forum the viewer may read; a private one looks like a missing one. */
+export function getForum(ctx: Ctx, viewer: User | null, id: number): Forum {
+  const f = forumById(ctx, id);
+  const readable = readableForumIds(ctx, viewer);
+  // guests are asked to sign in; members without access see nothing
+  if (readable && !readable.has(f.id)) throw viewer ? new ForumError("not_found", "forum_not_found") : new ForumError("unauthorized", "login_required");
+  return f;
 }
 
-const visibleTopic = (viewer: User | null, alias = "t") =>
-  isMod(viewer)
-    ? `${alias}.status <> 'deleted'`
-    : viewer
-      ? `(${alias}.status = 'visible' OR (${alias}.status = 'pending' AND ${alias}.user_id = ${Number(viewer.id)}))`
-      : `${alias}.status = 'visible'`;
+/**
+ * Forums the viewer may read in display order (category, then each forum
+ * followed by its subforums), with their depth for indented pickers.
+ */
+export function listForums(ctx: Ctx, viewer: User | null): (Forum & { depth: number })[] {
+  const readable = readableForumIds(ctx, viewer);
+  const all = ctx.db.all<Forum>(
+    "SELECT f.* FROM forums f LEFT JOIN categories c ON c.id = f.category_id ORDER BY c.position IS NULL, c.position, c.id, f.position, f.id",
+  );
+  const ids = new Set(all.map((f) => f.id));
+  const kids = new Map<number | null, Forum[]>();
+  for (const f of all) {
+    const p = f.parent_id && ids.has(f.parent_id) && f.parent_id !== f.id ? f.parent_id : null;
+    kids.set(p, [...(kids.get(p) ?? []), f]);
+  }
+  const out: (Forum & { depth: number })[] = [];
+  const seen = new Set<number>();
+  const walk = (parent: number | null, depth: number) => {
+    for (const f of kids.get(parent) ?? []) {
+      if (seen.has(f.id)) continue;
+      seen.add(f.id);
+      if (readable === null || readable.has(f.id)) out.push({ ...f, depth });
+      walk(f.id, depth + 1);
+    }
+  };
+  walk(null, 0);
+  // forums caught in a parent cycle (should not happen) still show up
+  for (const f of all) if (!seen.has(f.id) && (readable === null || readable.has(f.id))) out.push({ ...f, depth: 0 });
+  return out;
+}
 
-const visiblePost = (viewer: User | null, alias = "p") =>
-  isMod(viewer)
-    ? `${alias}.status IN ('visible', 'pending')`
-    : viewer
-      ? `(${alias}.status = 'visible' OR (${alias}.status = 'pending' AND ${alias}.user_id = ${Number(viewer.id)}))`
-      : `${alias}.status = 'visible'`;
+/** The forum and its ancestors, outermost first (for breadcrumbs). */
+export function forumTrail(ctx: Ctx, forum: Forum): Forum[] {
+  const out: Forum[] = [forum];
+  const seen = new Set([forum.id]);
+  let cur = forum;
+  while (cur.parent_id && !seen.has(cur.parent_id)) {
+    const p = ctx.db.get<Forum>("SELECT * FROM forums WHERE id = ?", cur.parent_id);
+    if (!p) break;
+    out.unshift(p);
+    seen.add(p.id);
+    cur = p;
+  }
+  return out;
+}
+
+/** Topics the viewer may see: readable forums; pending ones of their own; everything but deleted where they moderate. */
+function visibleTopic(ctx: Ctx, viewer: User | null, alias = "t"): string {
+  if (isMod(viewer)) return `${alias}.status <> 'deleted'`;
+  const read = readableForumSql(ctx, viewer, `${alias}.forum_id`);
+  if (!viewer) return `${read} AND ${alias}.status = 'visible'`;
+  const own = `${alias}.status = 'visible' OR (${alias}.status = 'pending' AND ${alias}.user_id = ${Number(viewer.id)})`;
+  const mods = [...moderatedForumIds(ctx, viewer)];
+  const moderated = mods.length ? ` OR (${alias}.forum_id IN (${mods.join(",")}) AND ${alias}.status <> 'deleted')` : "";
+  return `${read} AND (${own}${moderated})`;
+}
+
+/** Posts the viewer may see, assuming the topic itself is visible to them. */
+function visiblePost(ctx: Ctx, viewer: User | null, alias = "p"): string {
+  if (isMod(viewer)) return `${alias}.status IN ('visible', 'pending')`;
+  if (!viewer) return `${alias}.status = 'visible'`;
+  const own = `${alias}.status = 'visible' OR (${alias}.status = 'pending' AND ${alias}.user_id = ${Number(viewer.id)})`;
+  const mods = [...moderatedForumIds(ctx, viewer)];
+  const moderated = mods.length
+    ? ` OR (${alias}.status = 'pending' AND ${alias}.topic_id IN (SELECT id FROM topics WHERE forum_id IN (${mods.join(",")})))`
+    : "";
+  return `(${own}${moderated})`;
+}
 
 export type TopicRow = Topic & { forum_name?: string; unread?: number; first_body?: string | null };
 
+/** Topics of a forum, announcements of the whole board first. */
 export function listTopics(ctx: Ctx, viewer: User | null, forumId: number, page: number, perPage: number) {
-  const total = ctx.db.value<number>(`SELECT COUNT(*) FROM topics t WHERE t.forum_id = ? AND ${visibleTopic(viewer)}`, forumId) ?? 0;
+  const inForum = "(t.forum_id = ? OR t.sticky = 2)";
+  const total = ctx.db.value<number>(`SELECT COUNT(*) FROM topics t WHERE ${inForum} AND ${visibleTopic(ctx, viewer)}`, forumId) ?? 0;
   const topics = ctx.db.all<TopicRow>(
     `SELECT t.*, f.name AS forum_name, SUBSTR(fp.body, 1, 400) AS first_body${viewer ? ", (r.last_post_id IS NULL OR r.last_post_id < t.last_post_id) AS unread" : ""}
        FROM topics t JOIN forums f ON f.id = t.forum_id LEFT JOIN posts fp ON fp.id = t.first_post_id
        ${viewer ? `LEFT JOIN topic_reads r ON r.topic_id = t.id AND r.user_id = ${Number(viewer.id)}` : ""}
-      WHERE t.forum_id = ? AND ${visibleTopic(viewer)}
+      WHERE ${inForum} AND ${visibleTopic(ctx, viewer)}
       ORDER BY t.sticky DESC, t.last_post_at DESC
       LIMIT ? OFFSET ?`,
     forumId, perPage, (page - 1) * perPage,
@@ -81,7 +162,7 @@ export function listTopics(ctx: Ctx, viewer: User | null, forumId: number, page:
 
 /** Recently active topics across all forums. */
 export function recentTopics(ctx: Ctx, viewer: User | null, opts: { limit?: number; offset?: number; unanswered?: boolean; since?: number } = {}) {
-  const where = [visibleTopic(viewer)];
+  const where = [visibleTopic(ctx, viewer)];
   const params: any[] = [];
   if (opts.unanswered) where.push("t.num_replies = 0");
   if (opts.since) { where.push("t.last_post_at > ?"); params.push(opts.since); }
@@ -98,7 +179,8 @@ export function recentTopics(ctx: Ctx, viewer: User | null, opts: { limit?: numb
 }
 
 export function getTopic(ctx: Ctx, viewer: User | null, id: number): Topic {
-  const t = ctx.db.get<Topic>(`SELECT * FROM topics t WHERE t.id = ? AND ${visibleTopic(viewer)}`, id);
+  const t = ctx.db.get<Topic>(`SELECT * FROM topics t WHERE t.id = ? AND ${visibleTopic(ctx, viewer)}`, id);
+  if (!t && !viewer && ctx.db.get("SELECT 1 FROM topics WHERE id = ? AND status = 'visible'", id)) throw new ForumError("unauthorized", "login_required");
   if (!t) throw new ForumError("not_found", "topic_not_found");
   return t;
 }
@@ -110,23 +192,28 @@ export type PostRow = Post & {
   author_posts: number | null;
   author_since: number | null;
   author_status: string | null;
+  author_avatar: string | null;
+  author_trusted: number | null;
+  author_signature: string | null;
 };
 
 const POST_SELECT = `SELECT p.*, u.title AS author_title, u.role AS author_role, u.is_staff AS author_staff,
-       u.num_posts AS author_posts, u.created_at AS author_since, u.status AS author_status
+       u.num_posts AS author_posts, u.created_at AS author_since, u.status AS author_status,
+       u.avatar AS author_avatar, u.trusted AS author_trusted, u.signature_html AS author_signature
   FROM posts p LEFT JOIN users u ON u.id = p.user_id`;
 
 export function listPosts(ctx: Ctx, viewer: User | null, topicId: number, page: number, perPage: number) {
-  const total = ctx.db.value<number>(`SELECT COUNT(*) FROM posts p WHERE p.topic_id = ? AND ${visiblePost(viewer)}`, topicId) ?? 0;
+  getTopic(ctx, viewer, topicId);
+  const total = ctx.db.value<number>(`SELECT COUNT(*) FROM posts p WHERE p.topic_id = ? AND ${visiblePost(ctx, viewer)}`, topicId) ?? 0;
   const posts = ctx.db.all<PostRow>(
-    `${POST_SELECT} WHERE p.topic_id = ? AND ${visiblePost(viewer)} ORDER BY p.id LIMIT ? OFFSET ?`,
+    `${POST_SELECT} WHERE p.topic_id = ? AND ${visiblePost(ctx, viewer)} ORDER BY p.id LIMIT ? OFFSET ?`,
     topicId, perPage, (page - 1) * perPage,
   );
   return { total, posts };
 }
 
 export function getPost(ctx: Ctx, viewer: User | null, id: number): PostRow {
-  const p = ctx.db.get<PostRow>(`${POST_SELECT} WHERE p.id = ? AND ${visiblePost(viewer)}`, id);
+  const p = ctx.db.get<PostRow>(`${POST_SELECT} WHERE p.id = ? AND ${visiblePost(ctx, viewer)}`, id);
   if (!p) throw new ForumError("not_found", "post_not_found");
   getTopic(ctx, viewer, p.topic_id);
   return p;
@@ -136,7 +223,7 @@ export function getPost(ctx: Ctx, viewer: User | null, id: number): PostRow {
 export function locatePost(ctx: Ctx, viewer: User | null, postId: number, perPage: number): { topic: Topic; page: number } {
   const p = getPost(ctx, viewer, postId);
   const topic = getTopic(ctx, viewer, p.topic_id);
-  const before = ctx.db.value<number>(`SELECT COUNT(*) FROM posts p WHERE p.topic_id = ? AND p.id < ? AND ${visiblePost(viewer)}`, p.topic_id, postId) ?? 0;
+  const before = ctx.db.value<number>(`SELECT COUNT(*) FROM posts p WHERE p.topic_id = ? AND p.id < ? AND ${visiblePost(ctx, viewer)}`, p.topic_id, postId) ?? 0;
   return { topic, page: Math.floor(before / perPage) + 1 };
 }
 
@@ -163,32 +250,36 @@ function requireActive(actor: User | null): asserts actor is User {
   if (actor.status !== "active") throw new ForumError("forbidden", "account_inactive");
 }
 
-export function canStartTopic(forum: Forum, actor: User | null): boolean {
-  return !!actor && actor.status === "active" && (!forum.locked || isMod(actor));
+export function canStartTopic(ctx: Ctx, forum: Forum, actor: User | null): boolean {
+  return !!actor && actor.status === "active" && (!forum.locked || canModerate(ctx, actor, forum.id));
 }
 
-export function canReply(topic: Topic, forum: Forum, actor: User | null): boolean {
-  return !!actor && actor.status === "active" && topic.status !== "deleted" && ((!topic.closed && !forum.locked) || isMod(actor));
+export function canReply(ctx: Ctx, topic: Topic, forum: Forum, actor: User | null): boolean {
+  return !!actor && actor.status === "active" && topic.status !== "deleted" && ((!topic.closed && !forum.locked) || canModerate(ctx, actor, forum.id));
 }
 
 export function canEdit(ctx: Ctx, post: Post, topic: Topic, actor: User | null): boolean {
   if (!actor || actor.status !== "active") return false;
-  if (isMod(actor)) return true;
+  if (canModerate(ctx, actor, topic.forum_id)) return true;
   if (post.user_id !== actor.id || topic.closed) return false;
   const windowMin = ctx.settings.int("posts.edit_window_minutes");
   return windowMin === 0 || now() - post.created_at < windowMin * 60;
 }
 
-export function canDelete(post: Post, topic: Topic, actor: User | null): boolean {
+export function canDelete(ctx: Ctx, post: Post, topic: Topic, actor: User | null): boolean {
   if (!actor || actor.status !== "active") return false;
-  if (isMod(actor)) return true;
+  if (canModerate(ctx, actor, topic.forum_id)) return true;
   if (post.user_id !== actor.id) return false;
   // authors can delete their own replies, and their topic only while nobody answered
   return post.id !== topic.first_post_id || topic.num_replies === 0;
 }
 
-export function canMarkSolved(topic: Topic, actor: User | null): boolean {
-  return !!actor && actor.status === "active" && (isMod(actor) || topic.user_id === actor.id);
+export function canMarkSolved(ctx: Ctx, topic: Topic, actor: User | null): boolean {
+  return !!actor && actor.status === "active" && (topic.user_id === actor.id || canModerate(ctx, actor, topic.forum_id));
+}
+
+function requireModerator(ctx: Ctx, actor: User | null, forumId: number): asserts actor is User {
+  if (!canModerate(ctx, actor, forumId)) throw new ForumError("forbidden", "forbidden");
 }
 
 function floodCheck(ctx: Ctx, actor: User, via: Via): void {
@@ -308,12 +399,13 @@ export interface NewTopic {
   body: string;
   attachmentIds?: number[];
   ip?: string | null;
+  poll?: PollInput | null;
 }
 
 export function createTopic(ctx: Ctx, actor: User | null, via: Via, input: NewTopic): { topic: Topic; post: Post } {
   requireActive(actor);
-  const forum = getForum(ctx, input.forumId);
-  if (!canStartTopic(forum, actor)) throw new ForumError("forbidden", "forum_locked");
+  const forum = getForum(ctx, actor, input.forumId);
+  if (!canStartTopic(ctx, forum, actor)) throw new ForumError("forbidden", "forum_locked");
   floodCheck(ctx, actor, via);
   const subject = cleanSubject(input.subject);
   const body = cleanBody(input.body);
@@ -329,6 +421,7 @@ export function createTopic(ctx: Ctx, actor: User | null, via: Via, input: NewTo
     const postId = insertPost(ctx, actor, via, topicId, body, pending, input.ip ?? null, t, held);
     attachToPost(ctx, actor, postId, input.attachmentIds ?? []);
     ctx.db.run("UPDATE topics SET first_post_id = ? WHERE id = ?", postId, topicId);
+    if (input.poll) savePoll(ctx, topicId, input.poll);
     ctx.db.run("UPDATE users SET last_post_at = ? WHERE id = ?", t, actor.id);
     afterChange(ctx, topicId, [forum.id], [actor.id]);
     indexPost(ctx, postId);
@@ -361,8 +454,8 @@ export interface NewReply {
 export function createReply(ctx: Ctx, actor: User | null, via: Via, input: NewReply): Post {
   requireActive(actor);
   const topic = getTopic(ctx, actor, input.topicId);
-  const forum = getForum(ctx, topic.forum_id);
-  if (!canReply(topic, forum, actor)) throw new ForumError("forbidden", topic.closed ? "topic_closed" : "forum_locked");
+  const forum = forumById(ctx, topic.forum_id);
+  if (!canReply(ctx, topic, forum, actor)) throw new ForumError("forbidden", topic.closed ? "topic_closed" : "forum_locked");
   floodCheck(ctx, actor, via);
   const body = cleanBody(input.body);
   const held = spamVerdict(ctx, actor, null, body);
@@ -386,7 +479,10 @@ export function createReply(ctx: Ctx, actor: User | null, via: Via, input: NewRe
   return post;
 }
 
-export function editPost(ctx: Ctx, actor: User | null, via: Via, postId: number, input: { body: string; subject?: string; attachmentIds?: number[] }): Post {
+export function editPost(
+  ctx: Ctx, actor: User | null, via: Via, postId: number,
+  input: { body: string; subject?: string; attachmentIds?: number[]; poll?: PollInput | null },
+): Post {
   requireActive(actor);
   const post = getPost(ctx, actor, postId);
   const topic = getTopic(ctx, actor, post.topic_id);
@@ -409,8 +505,10 @@ export function editPost(ctx: Ctx, actor: User | null, via: Via, postId: number,
       ctx.db.run("UPDATE topics SET subject = ?, slug = ? WHERE id = ?", subject, slugify(subject), topic.id);
     }
     attachToPost(ctx, actor, postId, input.attachmentIds ?? []);
+    // a poll belongs to the first post: undefined leaves it alone, null removes it
+    if (input.poll !== undefined && post.id === topic.first_post_id) savePoll(ctx, topic.id, input.poll);
     indexPost(ctx, postId);
-    if (via === "mcp" || (isMod(actor) && post.user_id !== actor.id)) audit(ctx, actor, via, "post.edit", `post:${postId}`);
+    if (via === "mcp" || post.user_id !== actor.id) audit(ctx, actor, via, "post.edit", `post:${postId}`);
   });
   return ctx.db.get<Post>("SELECT * FROM posts WHERE id = ?", postId)!;
 }
@@ -420,8 +518,9 @@ export function deletePost(ctx: Ctx, actor: User | null, via: Via, postId: numbe
   requireActive(actor);
   const post = getPost(ctx, actor, postId);
   const topic = getTopic(ctx, actor, post.topic_id);
-  if (!canDelete(post, topic, actor)) throw new ForumError("forbidden", "cannot_delete");
-  const status = opts.spam && isMod(actor) ? "spam" : "deleted";
+  if (!canDelete(ctx, post, topic, actor)) throw new ForumError("forbidden", "cannot_delete");
+  const moderator = canModerate(ctx, actor, topic.forum_id);
+  const status = opts.spam && moderator ? "spam" : "deleted";
   const topicDeleted = post.id === topic.first_post_id;
   ctx.db.tx(() => {
     if (topicDeleted) {
@@ -438,7 +537,7 @@ export function deletePost(ctx: Ctx, actor: User | null, via: Via, postId: numbe
       afterChange(ctx, topic.id, [topic.forum_id], [post.user_id]);
     }
     ctx.db.run("UPDATE reports SET resolved_at = ?, resolved_by = ? WHERE post_id = ? AND resolved_at IS NULL", now(), actor.id, post.id);
-    if (via === "mcp" || isMod(actor)) audit(ctx, actor, via, topicDeleted ? "topic.delete" : "post.delete", `post:${postId}`, { status, reason: opts.reason });
+    if (via === "mcp" || moderator) audit(ctx, actor, via, topicDeleted ? "topic.delete" : "post.delete", `post:${postId}`, { status, reason: opts.reason });
   });
   return { topicDeleted };
 }
@@ -446,10 +545,10 @@ export function deletePost(ctx: Ctx, actor: User | null, via: Via, postId: numbe
 /** Moderator: brings back a deleted post or topic. */
 export function restorePost(ctx: Ctx, actor: User | null, via: Via, postId: number): void {
   requireActive(actor);
-  if (!isMod(actor)) throw new ForumError("forbidden", "forbidden");
   const post = ctx.db.get<Post>("SELECT * FROM posts WHERE id = ?", postId);
   if (!post) throw new ForumError("not_found", "post_not_found");
   const topic = ctx.db.get<Topic>("SELECT * FROM topics WHERE id = ?", post.topic_id)!;
+  requireModerator(ctx, actor, topic.forum_id);
   ctx.db.tx(() => {
     if (topic.status === "deleted") {
       ctx.db.run("UPDATE topics SET status = 'visible' WHERE id = ?", topic.id);
@@ -465,10 +564,10 @@ export function restorePost(ctx: Ctx, actor: User | null, via: Via, postId: numb
 
 export function approvePost(ctx: Ctx, actor: User | null, via: Via, postId: number): Post {
   requireActive(actor);
-  if (!isMod(actor)) throw new ForumError("forbidden", "forbidden");
   const post = ctx.db.get<Post>("SELECT * FROM posts WHERE id = ? AND status = 'pending'", postId);
   if (!post) throw new ForumError("not_found", "post_not_found");
   const topicBefore = ctx.db.get<Topic>("SELECT * FROM topics WHERE id = ?", post.topic_id)!;
+  requireModerator(ctx, actor, topicBefore.forum_id);
   const isFirst = topicBefore.first_post_id === post.id;
   ctx.db.tx(() => {
     ctx.db.run("UPDATE posts SET status = 'visible', spam_reasons = NULL WHERE id = ?", postId);
@@ -496,12 +595,14 @@ export function approvePost(ctx: Ctx, actor: User | null, via: Via, postId: numb
 /** Moderator: rejects a pending post; as spam it can also ban the author and remove all their posts. */
 export function rejectPost(ctx: Ctx, actor: User | null, via: Via, postId: number, opts: { spam?: boolean; banAuthor?: boolean } = {}): void {
   requireActive(actor);
-  if (!isMod(actor)) throw new ForumError("forbidden", "forbidden");
   const post = ctx.db.get<Post>("SELECT * FROM posts WHERE id = ?", postId);
   if (!post) throw new ForumError("not_found", "post_not_found");
+  requireModerator(ctx, actor, ctx.db.value<number>("SELECT forum_id FROM topics WHERE id = ?", post.topic_id)!);
+  // banning is for moderators of the whole board; a forum moderator rejects the post only
+  const ban = opts.banAuthor && isMod(actor) && post.user_id;
   ctx.db.tx(() => {
-    if (opts.banAuthor && post.user_id) {
-      banUserAndPurge(ctx, actor, via, post.user_id, opts.spam ? "spam" : "rejected");
+    if (ban) {
+      banUserAndPurge(ctx, actor, via, post.user_id!, opts.spam ? "spam" : "rejected");
     } else {
       const topic = ctx.db.get<Topic>("SELECT * FROM topics WHERE id = ?", post.topic_id)!;
       ctx.db.run("UPDATE posts SET status = ? WHERE id = ?", opts.spam ? "spam" : "deleted", postId);
@@ -545,31 +646,42 @@ export function banUserAndPurge(ctx: Ctx, actor: User, via: Via, userId: number,
   });
 }
 
+/**
+ * Moderator changes to a topic; its author may only rename it. `sticky` is
+ * 0/false, 1/true (pinned in its forum) or 2 (announcement in every forum,
+ * board moderators only). Moving needs moderator rights in both forums.
+ */
 export function updateTopic(
   ctx: Ctx, actor: User | null, via: Via, topicId: number,
-  u: { closed?: boolean; sticky?: boolean; forumId?: number; subject?: string },
+  u: { closed?: boolean; sticky?: boolean | 0 | 1 | 2; forumId?: number; subject?: string },
 ): Topic {
   requireActive(actor);
   const topic = getTopic(ctx, actor, topicId);
   const own = topic.user_id === actor.id;
-  if (!isMod(actor) && !(own && u.subject !== undefined && u.closed === undefined && u.sticky === undefined && u.forumId === undefined)) {
+  if (!canModerate(ctx, actor, topic.forum_id) && !(own && u.subject !== undefined && u.closed === undefined && u.sticky === undefined && u.forumId === undefined)) {
     throw new ForumError("forbidden", "forbidden");
+  }
+  const sticky = u.sticky === undefined ? undefined : Number(u.sticky);
+  if (sticky !== undefined && ![0, 1, 2].includes(sticky)) throw new ForumError("invalid", "invalid");
+  if ((sticky === 2 || (sticky !== undefined && topic.sticky === 2)) && !isMod(actor)) throw new ForumError("forbidden", "forbidden");
+  if (u.forumId !== undefined && u.forumId !== topic.forum_id) {
+    getForum(ctx, actor, u.forumId);
+    requireModerator(ctx, actor, u.forumId);
   }
   ctx.db.tx(() => {
     if (u.closed !== undefined) ctx.db.run("UPDATE topics SET closed = ? WHERE id = ?", u.closed ? 1 : 0, topicId);
-    if (u.sticky !== undefined) ctx.db.run("UPDATE topics SET sticky = ? WHERE id = ?", u.sticky ? 1 : 0, topicId);
+    if (sticky !== undefined) ctx.db.run("UPDATE topics SET sticky = ? WHERE id = ?", sticky, topicId);
     if (u.subject !== undefined) {
       const s = cleanSubject(u.subject);
       ctx.db.run("UPDATE topics SET subject = ?, slug = ? WHERE id = ?", s, slugify(s), topicId);
       if (topic.first_post_id) indexPost(ctx, topic.first_post_id);
     }
     if (u.forumId !== undefined && u.forumId !== topic.forum_id) {
-      getForum(ctx, u.forumId);
       ctx.db.run("UPDATE topics SET forum_id = ? WHERE id = ?", u.forumId, topicId);
       refreshForum(ctx, topic.forum_id);
       refreshForum(ctx, u.forumId);
     }
-    if (via === "mcp" || isMod(actor)) audit(ctx, actor, via, "topic.update", `topic:${topicId}`, u);
+    if (via === "mcp" || canModerate(ctx, actor, topic.forum_id)) audit(ctx, actor, via, "topic.update", `topic:${topicId}`, u);
   });
   return ctx.db.get<Topic>("SELECT * FROM topics WHERE id = ?", topicId)!;
 }
@@ -577,7 +689,7 @@ export function updateTopic(
 export function markSolved(ctx: Ctx, actor: User | null, via: Via, topicId: number, postId: number | null): Topic {
   requireActive(actor);
   const topic = getTopic(ctx, actor, topicId);
-  if (!canMarkSolved(topic, actor)) throw new ForumError("forbidden", "forbidden");
+  if (!canMarkSolved(ctx, topic, actor)) throw new ForumError("forbidden", "forbidden");
   if (postId !== null) {
     const p = ctx.db.get<Post>("SELECT * FROM posts WHERE id = ? AND topic_id = ? AND status = 'visible'", postId, topicId);
     if (!p) throw new ForumError("not_found", "post_not_found");
@@ -613,11 +725,19 @@ export function isForumSubscribed(ctx: Ctx, userId: number, forumId: number): bo
 // Moderation queue, reports, search, activity
 // ---------------------------------------------------------------------------
 
+/** SQL condition on a topic's forum: where the actor moderates. Throws when they moderate nothing. */
+function moderatedSql(ctx: Ctx, actor: User | null, column: string): string {
+  if (isMod(actor)) return "1";
+  const ids = [...moderatedForumIds(ctx, actor)];
+  if (!ids.length) throw new ForumError("forbidden", "forbidden");
+  return `${column} IN (${ids.join(",")})`;
+}
+
 export function moderationQueue(ctx: Ctx, actor: User | null) {
-  if (!isMod(actor)) throw new ForumError("forbidden", "forbidden");
-  return ctx.db.all<PostRow & { subject: string; topic_slug: string; is_first: number }>(
-    `${POST_SELECT.replace("FROM posts p", ", t.subject, t.slug AS topic_slug, (t.first_post_id = p.id) AS is_first FROM posts p JOIN topics t ON t.id = p.topic_id")}
-      WHERE p.status = 'pending' ORDER BY p.id`,
+  const where = moderatedSql(ctx, actor, "t.forum_id");
+  return ctx.db.all<PostRow & { subject: string; topic_slug: string; is_first: number; forum_id: number }>(
+    `${POST_SELECT.replace("FROM posts p", ", t.subject, t.slug AS topic_slug, t.forum_id, (t.first_post_id = p.id) AS is_first FROM posts p JOIN topics t ON t.id = p.topic_id")}
+      WHERE p.status = 'pending' AND ${where} ORDER BY p.id`,
   );
 }
 
@@ -633,18 +753,22 @@ export function reportPost(ctx: Ctx, actor: User | null, postId: number, reason:
 }
 
 export function listReports(ctx: Ctx, actor: User | null, open = true) {
-  if (!isMod(actor)) throw new ForumError("forbidden", "forbidden");
+  const where = moderatedSql(ctx, actor, "t.forum_id");
   return ctx.db.all(
     `SELECT r.*, u.username AS reporter, p.author_name, p.body, p.topic_id, t.subject, t.slug AS topic_slug, p.status AS post_status
        FROM reports r LEFT JOIN users u ON u.id = r.user_id JOIN posts p ON p.id = r.post_id JOIN topics t ON t.id = p.topic_id
-      WHERE ${open ? "r.resolved_at IS NULL" : "1"} ORDER BY r.id DESC LIMIT 200`,
+      WHERE ${open ? "r.resolved_at IS NULL" : "1"} AND ${where} ORDER BY r.id DESC LIMIT 200`,
   );
 }
 
 export function resolveReport(ctx: Ctx, actor: User | null, via: Via, reportId: number): void {
-  if (!isMod(actor)) throw new ForumError("forbidden", "forbidden");
-  ctx.db.run("UPDATE reports SET resolved_at = ?, resolved_by = ? WHERE id = ?", now(), actor!.id, reportId);
-  audit(ctx, actor!, via, "report.resolve", `report:${reportId}`);
+  const forumId = ctx.db.value<number>(
+    "SELECT t.forum_id FROM reports r JOIN posts p ON p.id = r.post_id JOIN topics t ON t.id = p.topic_id WHERE r.id = ?", reportId,
+  );
+  if (forumId === undefined) throw new ForumError("not_found", "not_found");
+  requireModerator(ctx, actor, forumId);
+  ctx.db.run("UPDATE reports SET resolved_at = ?, resolved_by = ? WHERE id = ?", now(), actor.id, reportId);
+  audit(ctx, actor, via, "report.resolve", `report:${reportId}`);
 }
 
 /** Builds a safe FTS5 query: every word becomes a quoted prefix term, all required. */
@@ -669,7 +793,7 @@ export interface SearchHit {
 export function search(ctx: Ctx, viewer: User | null, q: string, opts: { forumId?: number; author?: string; limit?: number; offset?: number; topicsOnly?: boolean } = {}) {
   const fts = ftsQuery(q);
   if (!fts) return { total: 0, hits: [] as SearchHit[] };
-  const where = ["posts_fts MATCH ?", "p.status = 'visible'", "t.status = 'visible'"];
+  const where = ["posts_fts MATCH ?", "p.status = 'visible'", "t.status = 'visible'", readableForumSql(ctx, viewer, "t.forum_id")];
   const params: any[] = [fts];
   if (opts.forumId) { where.push("t.forum_id = ?"); params.push(opts.forumId); }
   if (opts.author) { where.push("p.author_name = ? COLLATE NOCASE"); params.push(opts.author); }
@@ -690,7 +814,7 @@ export function search(ctx: Ctx, viewer: User | null, q: string, opts: { forumId
 export function whatsNew(ctx: Ctx, viewer: User | null, since: number, limit = 50) {
   const posts = ctx.db.all<PostRow & { subject: string; topic_slug: string; is_first: number; forum_id: number }>(
     `${POST_SELECT.replace("FROM posts p", ", t.subject, t.slug AS topic_slug, t.forum_id, (t.first_post_id = p.id) AS is_first FROM posts p JOIN topics t ON t.id = p.topic_id")}
-      WHERE p.created_at > ? AND ${visiblePost(viewer)} AND ${visibleTopic(viewer)}
+      WHERE p.created_at > ? AND ${visiblePost(ctx, viewer)} AND ${visibleTopic(ctx, viewer)}
       ORDER BY p.created_at, p.id LIMIT ?`,
     since, limit + 1,
   );
@@ -703,24 +827,26 @@ export function whatsNew(ctx: Ctx, viewer: User | null, since: number, limit = 5
     : [];
   const pending = isMod(viewer) ? ctx.db.value<number>("SELECT COUNT(*) FROM posts WHERE status = 'pending'") ?? 0 : 0;
   const openReports = isMod(viewer) ? ctx.db.value<number>("SELECT COUNT(*) FROM reports WHERE resolved_at IS NULL") ?? 0 : 0;
+  // (forum moderators see their queue through moderation_queue)
   const cursor = posts.length ? posts[posts.length - 1].created_at : since;
   return { posts, members, pending, openReports, more, cursor };
 }
 
 /** Members with the most visible posts in the last `days` days — the "most helpful" list. */
 export function topPosters(ctx: Ctx, days = 365, limit = 6) {
-  return ctx.db.all<{ user_id: number; username: string; n: number; is_staff: number }>(
-    `SELECT u.id AS user_id, u.username, u.is_staff, COUNT(*) AS n FROM posts p JOIN users u ON u.id = p.user_id
+  return ctx.db.all<{ user_id: number; username: string; n: number; is_staff: number; avatar: string | null }>(
+    `SELECT u.id AS user_id, u.username, u.is_staff, u.avatar, COUNT(*) AS n FROM posts p JOIN users u ON u.id = p.user_id
       WHERE p.status = 'visible' AND p.created_at > ? AND u.status = 'active'
       GROUP BY u.id ORDER BY n DESC LIMIT ?`,
     Math.floor(Date.now() / 1000) - days * 86400, limit,
   );
 }
 
-export function stats(ctx: Ctx) {
+export function stats(ctx: Ctx, viewer: User | null = null) {
+  const read = readableForumSql(ctx, viewer, "t.forum_id");
   return {
-    topics: ctx.db.value<number>("SELECT COUNT(*) FROM topics WHERE status = 'visible'") ?? 0,
-    posts: ctx.db.value<number>("SELECT COUNT(*) FROM posts WHERE status = 'visible'") ?? 0,
+    topics: ctx.db.value<number>(`SELECT COUNT(*) FROM topics t WHERE t.status = 'visible' AND ${read}`) ?? 0,
+    posts: ctx.db.value<number>(`SELECT COUNT(*) FROM posts p JOIN topics t ON t.id = p.topic_id WHERE p.status = 'visible' AND ${read}`) ?? 0,
     members: ctx.db.value<number>("SELECT COUNT(*) FROM users WHERE status = 'active'") ?? 0,
     newest: ctx.db.get<{ id: number; username: string }>("SELECT id, username FROM users WHERE status = 'active' ORDER BY id DESC LIMIT 1"),
   };
@@ -729,7 +855,7 @@ export function stats(ctx: Ctx) {
 export function userPosts(ctx: Ctx, viewer: User | null, userId: number, limit = 20, offset = 0) {
   return ctx.db.all<PostRow & { subject: string; topic_slug: string }>(
     `${POST_SELECT.replace("FROM posts p", ", t.subject, t.slug AS topic_slug FROM posts p JOIN topics t ON t.id = p.topic_id")}
-      WHERE p.user_id = ? AND ${visiblePost(viewer)} AND ${visibleTopic(viewer)} ORDER BY p.id DESC LIMIT ? OFFSET ?`,
+      WHERE p.user_id = ? AND ${visiblePost(ctx, viewer)} AND ${visibleTopic(ctx, viewer)} ORDER BY p.id DESC LIMIT ? OFFSET ?`,
     userId, limit, offset,
   );
 }
@@ -750,23 +876,86 @@ export function saveCategory(ctx: Ctx, actor: User, data: { id?: number; name: s
   return ctx.db.run("INSERT INTO categories (name, position, i18n) VALUES (?, ?, ?)", name, data.position ?? 0, i18n).lastInsertRowid;
 }
 
-export function saveForum(ctx: Ctx, actor: User, data: { id?: number; categoryId: number | null; name: string; description: string; position?: number; locked?: boolean; i18n?: Texts }): number {
-  if (actor.role !== "admin") throw new ForumError("forbidden", "forbidden");
+export interface ForumInput {
+  id?: number;
+  categoryId: number | null;
+  /** a subforum takes its parent's category */
+  parentId?: number | null;
+  name: string;
+  description: string;
+  position?: number;
+  locked?: boolean;
+  i18n?: Texts;
+  access?: ForumAccess;
+  /** groups that read a forum with access "groups" (undefined: unchanged) */
+  groupIds?: number[];
+  /** members who moderate this forum (undefined: unchanged) */
+  moderatorIds?: number[];
+}
+
+export function saveForum(ctx: Ctx, actor: User, data: ForumInput): number {
+  if (!isAdmin(actor)) throw new ForumError("forbidden", "forbidden");
   const name = data.name.trim();
   if (!name) throw new ForumError("invalid", "name_empty");
   const i18n = JSON.stringify(cleanTexts(data.i18n ?? {}));
-  if (data.id) {
-    ctx.db.run(
-      "UPDATE forums SET category_id = ?, name = ?, slug = ?, description = ?, position = ?, locked = ?, i18n = ? WHERE id = ?",
-      data.categoryId, name, slugify(name), data.description.trim(), data.position ?? 0, data.locked ? 1 : 0, i18n, data.id,
-    );
-    audit(ctx, actor, "web", "forum.update", `forum:${data.id}`);
-    return data.id;
-  }
-  const id = ctx.db.run(
-    "INSERT INTO forums (category_id, name, slug, description, position, locked, i18n) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    data.categoryId, name, slugify(name), data.description.trim(), data.position ?? 0, data.locked ? 1 : 0, i18n,
-  ).lastInsertRowid;
-  audit(ctx, actor, "web", "forum.create", `forum:${id}`);
-  return id;
+  const access: ForumAccess = data.access && ["public", "members", "groups"].includes(data.access) ? data.access : "public";
+  let parentId = data.parentId ?? null;
+  let categoryId = data.categoryId;
+  if (parentId) {
+    const parent = forumById(ctx, parentId);
+    // no forum may end up inside itself
+    for (let cur: Forum | undefined = parent, n = 0; cur && n < 100; cur = cur.parent_id ? ctx.db.get<Forum>("SELECT * FROM forums WHERE id = ?", cur.parent_id) : undefined, n++) {
+      if (data.id && cur.id === data.id) throw new ForumError("invalid", "forum_parent_loop");
+    }
+    categoryId = parent.category_id;
+  } else parentId = null;
+  return ctx.db.tx(() => {
+    let id: number;
+    if (data.id) {
+      ctx.db.run(
+        "UPDATE forums SET category_id = ?, parent_id = ?, name = ?, slug = ?, description = ?, position = ?, locked = ?, i18n = ?, access = ? WHERE id = ?",
+        categoryId, parentId, name, slugify(name), data.description.trim(), data.position ?? 0, data.locked ? 1 : 0, i18n, access, data.id,
+      );
+      id = data.id;
+      // subforums follow their parent into its category
+      const moveDown = (pid: number, seen = new Set<number>()) => {
+        for (const k of ctx.db.all<{ id: number }>("SELECT id FROM forums WHERE parent_id = ?", pid)) {
+          if (seen.has(k.id)) continue;
+          seen.add(k.id);
+          ctx.db.run("UPDATE forums SET category_id = ? WHERE id = ?", categoryId, k.id);
+          moveDown(k.id, seen);
+        }
+      };
+      moveDown(id);
+      audit(ctx, actor, "web", "forum.update", `forum:${id}`);
+    } else {
+      id = ctx.db.run(
+        "INSERT INTO forums (category_id, parent_id, name, slug, description, position, locked, i18n, access) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        categoryId, parentId, name, slugify(name), data.description.trim(), data.position ?? 0, data.locked ? 1 : 0, i18n, access,
+      ).lastInsertRowid;
+      audit(ctx, actor, "web", "forum.create", `forum:${id}`);
+    }
+    if (data.groupIds) {
+      ctx.db.run("DELETE FROM forum_groups WHERE forum_id = ?", id);
+      for (const g of new Set(data.groupIds)) ctx.db.run("INSERT OR IGNORE INTO forum_groups (forum_id, group_id) SELECT ?, id FROM groups WHERE id = ?", id, g);
+    }
+    if (data.moderatorIds) {
+      ctx.db.run("DELETE FROM forum_moderators WHERE forum_id = ?", id);
+      for (const u of new Set(data.moderatorIds)) ctx.db.run("INSERT OR IGNORE INTO forum_moderators (forum_id, user_id) SELECT ?, id FROM users WHERE id = ?", id, u);
+    }
+    return id;
+  });
+}
+
+/** Deletes an empty forum; its subforums move up to its parent. */
+export function deleteForum(ctx: Ctx, actor: User, id: number): void {
+  if (!isAdmin(actor)) throw new ForumError("forbidden", "forbidden");
+  const f = forumById(ctx, id);
+  if (ctx.db.value<number>("SELECT COUNT(*) FROM topics WHERE forum_id = ?", id)) throw new ForumError("conflict", "forum_not_empty");
+  ctx.db.tx(() => {
+    ctx.db.run("UPDATE forums SET parent_id = ? WHERE parent_id = ?", f.parent_id, id);
+    ctx.db.run("DELETE FROM forum_subscriptions WHERE forum_id = ?", id);
+    ctx.db.run("DELETE FROM forums WHERE id = ?", id);
+    audit(ctx, actor, "web", "forum.delete", `forum:${id}`, { name: f.name });
+  });
 }
